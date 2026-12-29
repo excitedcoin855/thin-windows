@@ -975,19 +975,138 @@
     }
   }
 
-  async function pushStateToRemote(url, secret, payloadState) {
-    const response = await fetchWithSafariRetry(url, {
-      method: "POST",
+  function isNetworkError(err) {
+    if (!err) return false;
+    if (err instanceof TypeError) return true;
+    const msg = typeof err.message === "string" ? err.message : "";
+    return /load failed|failed to fetch|networkerror|network request failed/i.test(msg);
+  }
+
+  function extractRemoteState(json) {
+    if (!json || typeof json !== "object") return null;
+    if (json.serverState && isValidStateObject(json.serverState)) return json.serverState;
+    if (json.state && isValidStateObject(json.state)) return json.state;
+    if (isValidStateObject(json)) return json;
+    return null;
+  }
+
+  async function parseSaveResponse(response, label) {
+    if (!response.ok) {
+      throw new Error(`${label} returned status ${response.status}`);
+    }
+    const rawText = await response.text();
+    if (!rawText.trim()) {
+      return { ok: true };
+    }
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      throw new Error(`${label} response wasn't valid JSON.`);
+    }
+    if (data && data.ok === false) {
+      throw new Error(typeof data.error === "string" && data.error ? data.error : `${label} rejected.`);
+    }
+    return data && typeof data === "object" ? data : { ok: true };
+  }
+
+  async function fetchRemoteState(url, secret) {
+    const sep = url.includes("?") ? "&" : "?";
+    const pullUrl = secret ? `${url}${sep}secret=${encodeURIComponent(secret)}` : url;
+
+    const getRes = await fetchWithSafariRetry(pullUrl, {
+      method: "GET",
       mode: "cors",
       cache: "no-store",
       redirect: "follow",
-      credentials: "omit",
-      body: JSON.stringify({ secret, state: payloadState })
+      credentials: "omit"
     });
-    if (!response.ok) {
-      throw new Error(`Push returned status ${response.status}`);
+
+    if (!getRes.ok) {
+      throw new Error(`Pull returned status ${getRes.status}`);
     }
-    return response;
+
+    const rawText = await getRes.text();
+    if (!rawText.trim()) return null;
+
+    let remoteJson;
+    try {
+      remoteJson = JSON.parse(rawText);
+    } catch {
+      throw new Error("Remote response wasn't valid JSON.");
+    }
+    return extractRemoteState(remoteJson);
+  }
+
+  async function pushStateToRemote(url, secret, payloadState) {
+    const bodyStr = JSON.stringify({ secret, state: payloadState });
+
+    // Primary write method: standard CORS POST (no custom headers)
+    try {
+      const response = await fetchWithSafariRetry(url, {
+        method: "POST",
+        mode: "cors",
+        cache: "no-store",
+        redirect: "follow",
+        credentials: "omit",
+        body: bodyStr
+      });
+      return await parseSaveResponse(response, "Push");
+    } catch (postErr) {
+      if (!isNetworkError(postErr)) {
+        throw postErr;
+      }
+
+      // Fallback 1: GET save when URL fits under 6000 characters
+      const sep = url.includes("?") ? "&" : "?";
+      const saveGetUrl = `${url}${sep}action=save&secret=${encodeURIComponent(secret)}&payload=${encodeURIComponent(JSON.stringify(payloadState))}`;
+
+      if (saveGetUrl.length < 6000) {
+        const getSaveRes = await fetchWithSafariRetry(saveGetUrl, {
+          method: "GET",
+          mode: "cors",
+          cache: "no-store",
+          redirect: "follow",
+          credentials: "omit"
+        });
+        return await parseSaveResponse(getSaveRes, "GET save");
+      }
+
+      // Fallback 2: opaque no-cors POST followed by GET verification read
+      await fetch(url, {
+        method: "POST",
+        mode: "no-cors",
+        credentials: "omit",
+        body: bodyStr
+      });
+
+      const verifiedState = await fetchRemoteState(url, secret);
+      const localMs = Date.parse(payloadState.updatedAt);
+      const serverMs = verifiedState ? Date.parse(verifiedState.updatedAt) : NaN;
+
+      if (verifiedState && Number.isFinite(serverMs) && serverMs >= localMs) {
+        if (serverMs > localMs) {
+          return { ok: true, conflict: true, serverState: verifiedState };
+        }
+        return { ok: true, serverState: verifiedState };
+      }
+
+      throw new Error("no-cors save could not be verified.");
+    }
+  }
+
+  function applySaveResult(result, defaultStatus) {
+    if (result && result.conflict && result.serverState && isValidStateObject(result.serverState)) {
+      state = normalizeState(result.serverState);
+      applyDailyRollover(state);
+      saveStateRaw(state);
+      renderAll();
+      syncConfig.lastSyncedAt = new Date().toISOString();
+      syncConfig.lastStatus = "Pulled newer remote state";
+      return;
+    }
+    syncConfig.lastSyncedAt = new Date().toISOString();
+    syncConfig.lastStatus = defaultStatus;
   }
 
   async function handleSyncNow() {
@@ -1007,40 +1126,9 @@
     let phase = "GET";
 
     try {
-      const sep = check.url.includes("?") ? "&" : "?";
-      const pullUrl = cleanSecret
-        ? `${check.url}${sep}secret=${encodeURIComponent(cleanSecret)}`
-        : check.url;
+      const candidate = await fetchRemoteState(check.url, cleanSecret);
 
-      const getRes = await fetchWithSafariRetry(pullUrl, {
-        method: "GET",
-        mode: "cors",
-        cache: "no-store",
-        redirect: "follow",
-        credentials: "omit"
-      });
-
-      if (!getRes.ok) {
-        throw new Error(`Pull returned status ${getRes.status}`);
-      }
-
-      const rawText = await getRes.text();
-      let remoteJson = null;
-      if (rawText.trim()) {
-        try {
-          remoteJson = JSON.parse(rawText);
-        } catch {
-          throw new Error("Remote response wasn't valid JSON.");
-        }
-      }
-
-      // Support either direct state object or { state: { ... } } wrapper from Apps Script.
-      const candidate =
-        remoteJson && remoteJson.state && isValidStateObject(remoteJson.state)
-          ? remoteJson.state
-          : remoteJson;
-
-      if (candidate && isValidStateObject(candidate)) {
+      if (candidate) {
         const remoteMs = Date.parse(candidate.updatedAt);
         const localMs = Date.parse(state.updatedAt);
 
@@ -1053,18 +1141,16 @@
           syncConfig.lastStatus = "Pulled latest";
         } else if (Number.isFinite(localMs) && (!Number.isFinite(remoteMs) || localMs > remoteMs)) {
           phase = "POST";
-          await pushStateToRemote(check.url, cleanSecret, state);
-          syncConfig.lastSyncedAt = new Date().toISOString();
-          syncConfig.lastStatus = "Pushed changes";
+          const result = await pushStateToRemote(check.url, cleanSecret, state);
+          applySaveResult(result, "Pushed changes");
         } else {
           syncConfig.lastSyncedAt = new Date().toISOString();
           syncConfig.lastStatus = "Up to date";
         }
       } else {
         phase = "POST";
-        await pushStateToRemote(check.url, cleanSecret, state);
-        syncConfig.lastSyncedAt = new Date().toISOString();
-        syncConfig.lastStatus = "Pushed initial state";
+        const result = await pushStateToRemote(check.url, cleanSecret, state);
+        applySaveResult(result, "Pushed initial state");
       }
     } catch (err) {
       const detail = err && err.message ? String(err.message).trim().slice(0, 120) : "Unknown error";
