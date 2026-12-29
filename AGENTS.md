@@ -1,0 +1,9 @@
+- Read spec.md first. Build only what Hybrid v1 lists.
+- OS is CachyOS, shell is fish. Use plain HTML, CSS, and vanilla JS with zero npm packages or build steps.
+- Put index.html, styles.css, app.js, manifest.json, sw.js, icon-180.png, and icon-512.png at the repo root.
+- Use relative paths (./) in HTML, manifest.json, and sw.js so GitHub Pages subpath hosting works cleanly.
+- For Google Apps Script POST sync, use fetch with method POST, redirect follow, credentials omit, Content-Type text/plain;charset=utf-8, and put secret inside the JSON body.
+- Never hardcode personal URLs, secrets, or user tasks in tracked files.
+- Keep the JSON state schema flat and clean ({ updatedAt, tasks, blocks, body }) so Apple Shortcuts and future NFC tags can read/write it easily.
+- Test locally, then stop and report what was verified.
+- Ask before deleting files or installing anything.
