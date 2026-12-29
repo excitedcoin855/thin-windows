@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Thin Windows" />
+    <title>Thin Windows</title>
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="apple-touch-icon" href="./icon-180.png" />
+    <link rel="icon" type="image/png" sizes="180x180" href="./icon-180.png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <span class="app-brand">Thin Windows</span>
+        <span id="header-date" class="header-date"></span>
+      </header>
+
+      <main class="app-main">
+        <!-- TAB 1: NOW -->
+        <section id="tab-now" class="tab-panel" role="tabpanel" aria-labelledby="nav-now">
+          <div class="energy-pills" role="group" aria-label="Energy filter">
+            <button type="button" class="pill-btn" data-energy="all" aria-pressed="true">All</button>
+            <button type="button" class="pill-btn" data-energy="low" aria-pressed="false">Low Battery</button>
+            <button type="button" class="pill-btn" data-energy="steady" aria-pressed="false">Steady</button>
+            <button type="button" class="pill-btn" data-energy="deep" aria-pressed="false">Deep Focus</button>
+          </div>
+
+          <div id="drift-banner" class="drift-banner" hidden aria-live="polite">
+            <div class="drift-row">
+              <div>
+                <p class="drift-label">Gentle reset</p>
+                <p id="drift-message" class="drift-message">No guilt. Take a breather and step back in softly.</p>
+              </div>
+              <span id="drift-time" class="drift-time">05:00</span>
+            </div>
+            <div class="progress-track" aria-hidden="true">
+              <div id="drift-progress" class="progress-fill progress-fill-amber"></div>
+            </div>
+            <button type="button" id="drift-dismiss" class="btn btn-quiet">I'm back</button>
+          </div>
+
+          <!-- NOW Card -->
+          <article id="now-card" class="card card-now" aria-live="polite">
+            <div class="card-top">
+              <span id="now-eyebrow" class="eyebrow">NOW</span>
+              <span id="now-energy-badge" class="tag" hidden></span>
+            </div>
+
+            <div id="now-empty" class="empty-block">
+              <p id="now-empty-title" class="task-title">Quiet slate.</p>
+              <p id="now-empty-sub" class="muted-copy">Pick one small thing to bring into view.</p>
+            </div>
+
+            <div id="now-content" hidden>
+              <h1 id="now-title" class="task-title"></h1>
+
+              <div id="now-first-step-wrap" class="meta-block" hidden>
+                <span class="meta-label">2-minute first step</span>
+                <p id="now-first-step" class="meta-text"></p>
+              </div>
+
+              <div id="now-breadcrumb-wrap" class="meta-block meta-block-breadcrumb" hidden>
+                <span class="meta-label">Last breadcrumb</span>
+                <p id="now-breadcrumb" class="meta-text"></p>
+              </div>
+
+              <div id="now-timer-wrap" class="timer-wrap" hidden>
+                <div class="timer-row">
+                  <span class="meta-label">Window</span>
+                  <span id="now-timer-text" class="timer-text"></span>
+                </div>
+                <div class="progress-track" aria-hidden="true">
+                  <div id="now-timer-bar" class="progress-fill progress-fill-sage"></div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Action Buttons -->
+          <div class="now-actions">
+            <button type="button" id="btn-primary" class="btn btn-primary">Add a task</button>
+
+            <div class="action-grid">
+              <button type="button" id="btn-pause" class="btn btn-secondary">Pause</button>
+              <button type="button" id="btn-drifted" class="btn btn-secondary">Drifted</button>
+              <button type="button" id="btn-add" class="btn btn-secondary">Add</button>
+              <button type="button" id="btn-fresh" class="btn btn-secondary">Fresh Start</button>
+            </div>
+          </div>
+
+          <!-- NEXT Card -->
+          <article id="next-card" class="card card-next" aria-label="Next task preview">
+            <div class="card-top">
+              <span class="eyebrow eyebrow-muted">NEXT</span>
+              <span id="next-energy-badge" class="tag tag-muted" hidden></span>
+            </div>
+            <p id="next-title" class="next-title">Nothing lined up right now.</p>
+          </article>
+
+          <!-- Collapsed Later Drawer -->
+          <details id="later-drawer" class="later-drawer">
+            <summary class="later-summary">Later</summary>
+            <div id="later-list" class="later-list"></div>
+          </details>
+        </section>
+
+        <!-- TAB 2: DAY + BODY -->
+        <section id="tab-body" class="tab-panel" role="tabpanel" aria-labelledby="nav-body" hidden>
+          <div class="card">
+            <div class="section-head">
+              <h2 class="section-title">Today Blocks</h2>
+              <button type="button" id="btn-open-block-dialog" class="btn btn-quiet btn-compact">Add block</button>
+            </div>
+            <div id="blocks-list" class="stack-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="section-head">
+              <h2 class="section-title">Water</h2>
+              <span id="water-readout" class="muted-value">0 / 2000 mL</span>
+            </div>
+            <div class="progress-track progress-track-lg" role="progressbar" aria-label="Daily water progress" id="water-bar-wrap" aria-valuemin="0" aria-valuemax="2000" aria-valuenow="0">
+              <div id="water-bar" class="progress-fill progress-fill-sage"></div>
+            </div>
+            <div class="water-actions">
+              <button type="button" id="btn-water-add" class="btn btn-primary">+250 mL</button>
+              <button type="button" id="btn-water-sub" class="btn btn-quiet btn-water-sub" aria-label="Remove 250 milliliters">-250 mL</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="section-head">
+              <h2 class="section-title">Meds</h2>
+              <button type="button" id="btn-open-med-dialog" class="btn btn-quiet btn-compact">Add med</button>
+            </div>
+            <div id="meds-list" class="stack-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="section-head">
+              <h2 class="section-title">Meals</h2>
+            </div>
+            <div class="meals-grid">
+              <button type="button" class="meal-btn" data-meal="breakfast" aria-pressed="false">Breakfast</button>
+              <button type="button" class="meal-btn" data-meal="lunch" aria-pressed="false">Lunch</button>
+              <button type="button" class="meal-btn" data-meal="dinner" aria-pressed="false">Dinner</button>
+              <button type="button" class="meal-btn" data-meal="snack" aria-pressed="false">Snack</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: SETTINGS -->
+        <section id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="nav-settings" hidden>
+          <div class="card">
+            <h2 class="section-title">Google Drive Bridge</h2>
+            <p class="muted-copy">Stored only on this device. Never included in exported backups.</p>
+
+            <form id="sync-form" class="form-stack" autocomplete="off">
+              <label class="field">
+                <span class="field-label">Web App URL</span>
+                <input
+                  id="sync-url"
+                  class="input"
+                  type="url"
+                  inputmode="url"
+                  placeholder="https://script.google.com/macros/s/..."
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </label>
+
+              <label class="field">
+                <span class="field-label">Secret</span>
+                <div class="secret-row">
+                  <input
+                    id="sync-secret"
+                    class="input"
+                    type="password"
+                    placeholder="Shared secret"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button type="button" id="btn-toggle-secret" class="btn btn-quiet btn-compact">Show</button>
+                </div>
+              </label>
+
+              <div class="sync-actions">
+                <button type="button" id="btn-sync-save" class="btn btn-secondary">Save</button>
+                <button type="button" id="btn-sync-now" class="btn btn-primary">Sync Now</button>
+              </div>
+            </form>
+
+            <p id="sync-status" class="status-line" aria-live="polite">Not synced yet.</p>
+          </div>
+
+          <div class="card">
+            <h2 class="section-title">Backup</h2>
+            <p class="muted-copy">Plain JSON with tasks, blocks, and daily basics only.</p>
+            <div class="sync-actions">
+              <button type="button" id="btn-export-json" class="btn btn-secondary">Export JSON</button>
+              <button type="button" id="btn-import-json" class="btn btn-secondary">Import JSON</button>
+              <input id="import-file-input" type="file" accept=".json,application/json" hidden />
+            </div>
+            <p id="backup-status" class="status-line" aria-live="polite"></p>
+          </div>
+
+          <div class="card">
+            <h2 class="section-title">Sensory Reset</h2>
+            <p class="muted-copy">Dim the screen for a calm 2-minute breather with optional brown noise.</p>
+            <button type="button" id="btn-sensory-open" class="btn btn-secondary btn-full">Start Sensory Reset</button>
+          </div>
+        </section>
+      </main>
+
+      <!-- Bottom Tab Bar -->
+      <nav class="tab-bar" role="tablist" aria-label="Primary navigation">
+        <button id="nav-now" type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="tab-now" data-tab="now">
+          <span class="tab-label">NOW</span>
+        </button>
+        <button id="nav-body" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-body" data-tab="body">
+          <span class="tab-label">DAY + BODY</span>
+        </button>
+        <button id="nav-settings" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings">
+          <span class="tab-label">SETTINGS</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- Undo Toast (5s after Done) -->
+    <div id="undo-toast" class="toast" role="status" aria-live="polite" hidden>
+      <span id="undo-toast-text" class="toast-text">Done. Next up is ready.</span>
+      <button type="button" id="btn-undo-done" class="btn btn-toast">Undo</button>
+    </div>
+
+    <!-- DIALOG: Add Task -->
+    <dialog id="dialog-add-task" class="sheet" aria-labelledby="dialog-add-title">
+      <form id="form-add-task" class="dialog-body" method="dialog">
+        <h2 id="dialog-add-title" class="section-title">Add task</h2>
+        <p id="dialog-add-note" class="muted-copy" hidden></p>
+
+        <label class="field">
+          <span class="field-label">Task</span>
+          <input id="input-task-title" class="input" type="text" placeholder="One thing to focus on" required maxlength="160" />
+        </label>
+
+        <label class="field">
+          <span class="field-label">2-minute first step (optional)</span>
+          <input id="input-task-step" class="input" type="text" placeholder="Open the doc and write one line" maxlength="200" />
+        </label>
+
+        <div class="field">
+          <span class="field-label">Energy</span>
+          <div class="energy-pills energy-pills-dialog" role="group" aria-label="Task energy tag">
+            <button type="button" class="pill-btn" data-task-energy="low" aria-pressed="false">Low Battery</button>
+            <button type="button" class="pill-btn" data-task-energy="steady" aria-pressed="true">Steady</button>
+            <button type="button" class="pill-btn" data-task-energy="deep" aria-pressed="false">Deep Focus</button>
+          </div>
+        </div>
+
+        <label class="field">
+          <span class="field-label">Optional countdown (minutes)</span>
+          <input id="input-task-timer" class="input" type="number" min="1" max="180" step="1" inputmode="numeric" placeholder="Leave blank for no timer" />
+        </label>
+
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary" data-close-dialog="dialog-add-task">Cancel</button>
+          <button type="submit" id="btn-save-task" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- DIALOG: Pause / Breadcrumb -->
+    <dialog id="dialog-pause" class="sheet" aria-labelledby="dialog-pause-title">
+      <form id="form-pause" class="dialog-body" method="dialog">
+        <h2 id="dialog-pause-title" class="section-title">Pause gently</h2>
+        <p class="muted-copy">Leave a tiny breadcrumb so coming back feels easy.</p>
+
+        <label class="field">
+          <span class="field-label">Next tiny step</span>
+          <input id="input-breadcrumb" class="input" type="text" placeholder="Where should future-you pick up?" maxlength="200" />
+        </label>
+
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary" data-close-dialog="dialog-pause">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save breadcrumb</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- DIALOG: Add Time Block -->
+    <dialog id="dialog-add-block" class="sheet" aria-labelledby="dialog-block-title">
+      <form id="form-add-block" class="dialog-body" method="dialog">
+        <h2 id="dialog-block-title" class="section-title">Add time block</h2>
+
+        <label class="field">
+          <span class="field-label">Block</span>
+          <input id="input-block-title" class="input" type="text" placeholder="Morning walk" required maxlength="120" />
+        </label>
+
+        <div class="two-col">
+          <label class="field">
+            <span class="field-label">Start</span>
+            <input id="input-block-start" class="input" type="time" value="09:00" required />
+          </label>
+
+          <label class="field">
+            <span class="field-label">Minutes</span>
+            <input id="input-block-duration" class="input" type="number" min="5" max="480" step="5" value="30" inputmode="numeric" required />
+          </label>
+        </div>
+
+        <div class="field">
+          <span class="field-label">Type</span>
+          <div class="energy-pills energy-pills-dialog" role="group" aria-label="Block flexibility">
+            <button type="button" class="pill-btn" data-block-kind="flexible" aria-pressed="true">Flexible</button>
+            <button type="button" class="pill-btn" data-block-kind="fixed" aria-pressed="false">Fixed</button>
+          </div>
+        </div>
+
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary" data-close-dialog="dialog-add-block">Cancel</button>
+          <button type="submit" class="btn btn-primary">Add block</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- DIALOG: Add Med -->
+    <dialog id="dialog-add-med" class="sheet" aria-labelledby="dialog-med-title">
+      <form id="form-add-med" class="dialog-body" method="dialog">
+        <h2 id="dialog-med-title" class="section-title">Add med</h2>
+
+        <label class="field">
+          <span class="field-label">Name</span>
+          <input id="input-med-name" class="input" type="text" placeholder="Med name" required maxlength="80" />
+        </label>
+
+        <label class="field">
+          <span class="field-label">Cooldown lock (minutes)</span>
+          <input id="input-med-cooldown" class="input" type="number" min="15" max="1440" step="15" value="240" inputmode="numeric" required />
+        </label>
+
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary" data-close-dialog="dialog-add-med">Cancel</button>
+          <button type="submit" class="btn btn-primary">Add med</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Sensory Reset Fullscreen Overlay -->
+    <div id="sensory-overlay" class="sensory-overlay" role="dialog" aria-modal="true" aria-labelledby="sensory-heading" hidden>
+      <div class="sensory-inner">
+        <span id="sensory-heading" class="eyebrow eyebrow-muted">SENSORY RESET</span>
+        <p id="sensory-cue" class="sensory-cue">Breathe in</p>
+        <p id="sensory-time" class="sensory-time">02:00</p>
+        <div class="progress-track progress-track-lg sensory-track" aria-hidden="true">
+          <div id="sensory-progress" class="progress-fill progress-fill-sage"></div>
+        </div>
+        <div class="sensory-controls">
+          <button type="button" id="btn-brown-noise" class="btn btn-secondary" aria-pressed="false">Brown Noise: Off</button>
+          <button type="button" id="btn-sensory-close" class="btn btn-primary">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
