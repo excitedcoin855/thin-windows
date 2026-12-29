@@ -259,8 +259,8 @@
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object") return fallback;
       return {
-        url: typeof parsed.url === "string" ? parsed.url : "",
-        secret: typeof parsed.secret === "string" ? parsed.secret : "",
+        url: typeof parsed.url === "string" ? parsed.url.trim() : "",
+        secret: typeof parsed.secret === "string" ? parsed.secret.trim() : "",
         lastSyncedAt: typeof parsed.lastSyncedAt === "string" ? parsed.lastSyncedAt : null,
         lastStatus: typeof parsed.lastStatus === "string" ? parsed.lastStatus : "Not synced yet."
       };
@@ -958,7 +958,7 @@
 
   function persistSyncInputs() {
     syncConfig.url = elSyncUrl.value.trim();
-    syncConfig.secret = elSyncSecret.value;
+    syncConfig.secret = elSyncSecret.value.trim();
     saveSyncConfig();
   }
 
@@ -978,7 +978,9 @@
 
   async function handleSyncNow() {
     persistSyncInputs();
-    const check = validateSyncUrl(syncConfig.url);
+    const cleanUrl = syncConfig.url.trim();
+    const cleanSecret = syncConfig.secret.trim();
+    const check = validateSyncUrl(cleanUrl);
     if (!check.ok) {
       syncConfig.lastStatus = check.message;
       saveSyncConfig();
@@ -991,8 +993,8 @@
 
     try {
       const sep = check.url.includes("?") ? "&" : "?";
-      const pullUrl = syncConfig.secret
-        ? `${check.url}${sep}secret=${encodeURIComponent(syncConfig.secret)}`
+      const pullUrl = cleanSecret
+        ? `${check.url}${sep}secret=${encodeURIComponent(cleanSecret)}`
         : check.url;
 
       const getRes = await fetch(pullUrl, {
@@ -1033,7 +1035,7 @@
           syncConfig.lastSyncedAt = new Date().toISOString();
           syncConfig.lastStatus = "Pulled latest";
         } else if (Number.isFinite(localMs) && (!Number.isFinite(remoteMs) || localMs > remoteMs)) {
-          await pushStateToRemote(check.url, syncConfig.secret, state);
+          await pushStateToRemote(check.url, cleanSecret, state);
           syncConfig.lastSyncedAt = new Date().toISOString();
           syncConfig.lastStatus = "Pushed changes";
         } else {
@@ -1041,12 +1043,15 @@
           syncConfig.lastStatus = "Up to date";
         }
       } else {
-        await pushStateToRemote(check.url, syncConfig.secret, state);
+        await pushStateToRemote(check.url, cleanSecret, state);
         syncConfig.lastSyncedAt = new Date().toISOString();
         syncConfig.lastStatus = "Pushed initial state";
       }
-    } catch {
-      syncConfig.lastStatus = "Couldn't reach sync bridge. Local data is safe.";
+    } catch (err) {
+      const detail = err && err.message ? String(err.message).trim().slice(0, 120) : "";
+      syncConfig.lastStatus = detail
+        ? `Couldn't reach sync bridge. Local data is safe. (${detail})`
+        : "Couldn't reach sync bridge. Local data is safe.";
     } finally {
       saveSyncConfig();
       elSyncStatus.textContent = formatSyncStatus();
