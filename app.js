@@ -962,12 +962,26 @@
     saveSyncConfig();
   }
 
+  async function fetchWithSafariRetry(url, options) {
+    try {
+      return await fetch(url, options);
+    } catch (err) {
+      const msg = err && err.message ? String(err.message) : "";
+      if (msg.includes("Load failed")) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return await fetch(url, options);
+      }
+      throw err;
+    }
+  }
+
   async function pushStateToRemote(url, secret, payloadState) {
-    const response = await fetch(url, {
+    const response = await fetchWithSafariRetry(url, {
       method: "POST",
+      mode: "cors",
+      cache: "no-store",
       redirect: "follow",
       credentials: "omit",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({ secret, state: payloadState })
     });
     if (!response.ok) {
@@ -990,6 +1004,7 @@
 
     elBtnSyncNow.disabled = true;
     elSyncStatus.textContent = "Syncing calmly…";
+    let phase = "GET";
 
     try {
       const sep = check.url.includes("?") ? "&" : "?";
@@ -997,8 +1012,10 @@
         ? `${check.url}${sep}secret=${encodeURIComponent(cleanSecret)}`
         : check.url;
 
-      const getRes = await fetch(pullUrl, {
+      const getRes = await fetchWithSafariRetry(pullUrl, {
         method: "GET",
+        mode: "cors",
+        cache: "no-store",
         redirect: "follow",
         credentials: "omit"
       });
@@ -1035,6 +1052,7 @@
           syncConfig.lastSyncedAt = new Date().toISOString();
           syncConfig.lastStatus = "Pulled latest";
         } else if (Number.isFinite(localMs) && (!Number.isFinite(remoteMs) || localMs > remoteMs)) {
+          phase = "POST";
           await pushStateToRemote(check.url, cleanSecret, state);
           syncConfig.lastSyncedAt = new Date().toISOString();
           syncConfig.lastStatus = "Pushed changes";
@@ -1043,15 +1061,14 @@
           syncConfig.lastStatus = "Up to date";
         }
       } else {
+        phase = "POST";
         await pushStateToRemote(check.url, cleanSecret, state);
         syncConfig.lastSyncedAt = new Date().toISOString();
         syncConfig.lastStatus = "Pushed initial state";
       }
     } catch (err) {
-      const detail = err && err.message ? String(err.message).trim().slice(0, 120) : "";
-      syncConfig.lastStatus = detail
-        ? `Couldn't reach sync bridge. Local data is safe. (${detail})`
-        : "Couldn't reach sync bridge. Local data is safe.";
+      const detail = err && err.message ? String(err.message).trim().slice(0, 120) : "Unknown error";
+      syncConfig.lastStatus = `Couldn't reach sync bridge. Local data is safe. (${phase}: ${detail})`;
     } finally {
       saveSyncConfig();
       elSyncStatus.textContent = formatSyncStatus();

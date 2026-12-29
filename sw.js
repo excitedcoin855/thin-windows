@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "thin-windows-";
-const CACHE_NAME = "thin-windows-hybrid-v1-r2";
+const CACHE_NAME = "thin-windows-hybrid-v1-r3";
 
 const APP_SHELL = [
   "./",
