@@ -6,6 +6,8 @@
   const WATER_STEP_ML = 250;
   const DEFAULT_WATER_GOAL_ML = 2000;
   const MAX_BLOCK_START_MIN = 23 * 60 + 30; // Clamp Shift +30m at 23:30
+  const MAX_PINNED_THREADS = 3;
+  const MUST_WIP_LIMIT = 3;
   const DRIFT_DURATION_MS = 5 * 60 * 1000;
   const SENSORY_DURATION_MS = 2 * 60 * 1000;
   const AUTO_SYNC_DEBOUNCE_MS = 2500;
@@ -13,12 +15,20 @@
   const UNDO_TIMEOUT_MS = 5000;
 
   const ENERGY_LABELS = {
-    low: "Low Battery",
+    low: "Low",
     steady: "Steady",
-    deep: "Deep Focus"
+    deep: "Deep"
+  };
+
+  const TIER_ORDER = ["must", "try", "better"];
+  const TIER_LABELS = {
+    must: "MUST",
+    try: "TRY TO",
+    better: "BETTER IF"
   };
 
   const MEAL_KEYS = ["breakfast", "lunch", "dinner", "snack"];
+  const GOAL_COLORS = ["#7f97cc", "#6ea895", "#d49468", "#9e8ec4", "#7da7b8"];
 
   // Local device date (YYYY-MM-DD), never UTC toISOString().
   function getLocalDateKey(d = new Date()) {
@@ -26,6 +36,13 @@
     const month = String(d.getMonth() + 1).padStart(2, "0");
     const day = String(d.getDate()).padStart(2, "0");
     return `${year}-${month}-${day}`;
+  }
+
+  function isCompletedToday(task) {
+    if (!task || task.status !== "done" || !task.completedAt) return false;
+    const d = new Date(task.completedAt);
+    if (Number.isNaN(d.getTime())) return false;
+    return getLocalDateKey(d) === getLocalDateKey();
   }
 
   function formatHeaderDate(d = new Date()) {
@@ -43,9 +60,7 @@
   function formatTimeHHMM(dateOrIso) {
     const d = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso);
     if (Number.isNaN(d.getTime())) return "--:--";
-    const h = String(d.getHours()).padStart(2, "0");
-    const m = String(d.getMinutes()).padStart(2, "0");
-    return `${h}:${m}`;
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
 
   function formatCountdown(ms) {
@@ -63,9 +78,7 @@
 
   function minutesToHHMM(total) {
     const clamped = Math.min(23 * 60 + 59, Math.max(0, total));
-    const h = Math.floor(clamped / 60);
-    const m = clamped % 60;
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+    return `${String(Math.floor(clamped / 60)).padStart(2, "0")}:${String(clamped % 60).padStart(2, "0")}`;
   }
 
   function makeId(prefix) {
@@ -73,6 +86,16 @@
       return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
     }
     return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function normalizeEnergy(val) {
+    if (val === "high") return "deep";
+    if (ENERGY_LABELS[val]) return val;
+    return "steady";
+  }
+
+  function normalizeTier(val) {
+    return TIER_LABELS[val] ? val : "try";
   }
 
   function createEmptyState() {
@@ -91,10 +114,13 @@
           dinner: false,
           snack: false
         }
-      }
+      },
+      goals: [],
+      dailyWins: {}
     };
   }
 
+  // Keep validation backwards-compatible with original { updatedAt, tasks, blocks, body }
   function isValidStateObject(raw) {
     return (
       raw &&
@@ -112,24 +138,64 @@
     const base = createEmptyState();
     if (!raw || typeof raw !== "object") return base;
 
+    const goals = Array.isArray(raw.goals)
+      ? raw.goals
+          .filter((g) => g && typeof g === "object" && typeof g.title === "string" && g.title.trim())
+          .map((g) => ({
+            id: typeof g.id === "string" && g.id ? g.id : makeId("g"),
+            title: g.title.trim(),
+            color:
+              typeof g.color === "string" && /^#[0-9a-fA-F]{6}$/.test(g.color)
+                ? g.color
+                : GOAL_COLORS[0],
+            targetDate:
+              typeof g.targetDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(g.targetDate)
+                ? g.targetDate
+                : "",
+            archived: Boolean(g.archived)
+          }))
+      : [];
+
+    const validGoalIds = new Set(goals.map((g) => g.id));
+
     const tasks = Array.isArray(raw.tasks)
       ? raw.tasks
           .filter((t) => t && typeof t === "object" && typeof t.title === "string" && t.title.trim())
-          .map((t, idx) => ({
-            id: typeof t.id === "string" && t.id ? t.id : makeId("t"),
-            title: t.title.trim(),
-            firstStep: typeof t.firstStep === "string" ? t.firstStep.trim() : "",
-            breadcrumb: typeof t.breadcrumb === "string" ? t.breadcrumb.trim() : "",
-            energy: ENERGY_LABELS[t.energy] ? t.energy : "steady",
-            status: t.status === "later" ? "later" : "active",
-            started: Boolean(t.started),
-            timerEndAt: typeof t.timerEndAt === "string" && !Number.isNaN(Date.parse(t.timerEndAt)) ? t.timerEndAt : null,
-            timerDurationMin:
-              typeof t.timerDurationMin === "number" && Number.isFinite(t.timerDurationMin) && t.timerDurationMin > 0
-                ? Math.min(180, Math.round(t.timerDurationMin))
-                : null,
-            order: typeof t.order === "number" && Number.isFinite(t.order) ? t.order : idx
-          }))
+          .map((t, idx) => {
+            const status =
+              t.status === "later" ? "later" : t.status === "done" ? "done" : "active";
+            const goalId =
+              typeof t.goalId === "string" && validGoalIds.has(t.goalId) ? t.goalId : null;
+            return {
+              id: typeof t.id === "string" && t.id ? t.id : makeId("t"),
+              title: t.title.trim(),
+              firstStep: typeof t.firstStep === "string" ? t.firstStep.trim() : "",
+              breadcrumb: typeof t.breadcrumb === "string" ? t.breadcrumb.trim() : "",
+              energy: normalizeEnergy(t.energy),
+              status,
+              started: status === "active" ? Boolean(t.started) : false,
+              timerEndAt:
+                typeof t.timerEndAt === "string" && !Number.isNaN(Date.parse(t.timerEndAt))
+                  ? t.timerEndAt
+                  : null,
+              timerDurationMin:
+                typeof t.timerDurationMin === "number" &&
+                Number.isFinite(t.timerDurationMin) &&
+                t.timerDurationMin > 0
+                  ? Math.min(180, Math.round(t.timerDurationMin))
+                  : null,
+              order: typeof t.order === "number" && Number.isFinite(t.order) ? t.order : idx,
+              // Backwards-compatible extensions
+              tier: normalizeTier(t.tier),
+              goalId,
+              whenCue: typeof t.whenCue === "string" ? t.whenCue.trim() : "",
+              pinned: Boolean(t.pinned),
+              completedAt:
+                typeof t.completedAt === "string" && !Number.isNaN(Date.parse(t.completedAt))
+                  ? t.completedAt
+                  : null
+            };
+          })
       : [];
 
     const blocks = Array.isArray(raw.blocks)
@@ -160,9 +226,29 @@
               typeof m.cooldownMin === "number" && Number.isFinite(m.cooldownMin)
                 ? Math.min(1440, Math.max(15, Math.round(m.cooldownMin)))
                 : 240,
-            takenAt: typeof m.takenAt === "string" && !Number.isNaN(Date.parse(m.takenAt)) ? m.takenAt : null
+            takenAt:
+              typeof m.takenAt === "string" && !Number.isNaN(Date.parse(m.takenAt))
+                ? m.takenAt
+                : null
           }))
       : [];
+
+    const dailyWins = {};
+    if (raw.dailyWins && typeof raw.dailyWins === "object" && !Array.isArray(raw.dailyWins)) {
+      Object.entries(raw.dailyWins).forEach(([dateKey, entry]) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !entry || typeof entry !== "object") return;
+        dailyWins[dateKey] = {
+          mustDone:
+            typeof entry.mustDone === "number" && Number.isFinite(entry.mustDone)
+              ? Math.max(0, Math.round(entry.mustDone))
+              : 0,
+          totalDone:
+            typeof entry.totalDone === "number" && Number.isFinite(entry.totalDone)
+              ? Math.max(0, Math.round(entry.totalDone))
+              : 0
+        };
+      });
+    }
 
     const bodyDate =
       typeof rawBody.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawBody.date)
@@ -183,7 +269,9 @@
             ? Math.max(0, Math.round(rawBody.waterMl))
             : 0,
         waterGoalMl:
-          typeof rawBody.waterGoalMl === "number" && Number.isFinite(rawBody.waterGoalMl) && rawBody.waterGoalMl > 0
+          typeof rawBody.waterGoalMl === "number" &&
+          Number.isFinite(rawBody.waterGoalMl) &&
+          rawBody.waterGoalMl > 0
             ? Math.round(rawBody.waterGoalMl)
             : DEFAULT_WATER_GOAL_ML,
         meds,
@@ -193,7 +281,9 @@
           dinner: Boolean(rawMeals.dinner),
           snack: Boolean(rawMeals.snack)
         }
-      }
+      },
+      goals,
+      dailyWins
     };
   }
 
@@ -244,7 +334,7 @@
     try {
       localStorage.setItem(STATE_KEY, JSON.stringify(nextState));
     } catch {
-      // Ignore storage quota/privacy errors gracefully.
+      // Ignore storage errors gracefully.
     }
   }
 
@@ -265,7 +355,8 @@
       return {
         url: typeof parsed.url === "string" ? parsed.url.trim() : "",
         secret: typeof parsed.secret === "string" ? parsed.secret.trim() : "",
-        guardianSecret: typeof parsed.guardianSecret === "string" ? parsed.guardianSecret.trim() : "",
+        guardianSecret:
+          typeof parsed.guardianSecret === "string" ? parsed.guardianSecret.trim() : "",
         role: parsed.role === "guardian" ? "guardian" : "owner",
         lastSyncedAt: typeof parsed.lastSyncedAt === "string" ? parsed.lastSyncedAt : null,
         lastStatus: typeof parsed.lastStatus === "string" ? parsed.lastStatus : "Not synced yet."
@@ -287,14 +378,30 @@
   let state = loadState();
   let syncConfig = loadSyncConfig();
   let activeTab = "now";
+  let desktopSettingsOpen = false;
   let energyFilter = "all";
-  let selectedTaskEnergy = "steady";
-  let selectedBlockKind = "flexible";
-  let driftEndMs = 0;
-  let undoPayload = null;
-  let undoTimerId = null;
+  let goalFilter = "all";
+  let parkTier = "better";
+  let focusedTaskId = null;
+  let inlineCrumbTaskId = null;
 
-  // Auto-sync & Guardian Monitor runtime state (never stored in owner state schema)
+  // Dialog form state
+  let editingTaskId = null;
+  let selectedTaskEnergy = "steady";
+  let selectedTaskTier = "try";
+  let editingGoalId = null;
+  let selectedGoalColor = GOAL_COLORS[0];
+  let selectedBlockKind = "flexible";
+  let pauseDialogTaskId = null;
+
+  // Timers & transient UI
+  let driftEndMs = 0;
+  let undoTaskId = null;
+  let undoTimerId = null;
+  let noticeTimerId = null;
+  const activeTimerNodes = new Map(); // Direct DOM updates: taskId -> HTMLElement
+
+  // Auto-sync & Guardian Monitor runtime state (never stored in state schema)
   let autoSyncTimerId = null;
   let guardianPollTimerId = null;
   let isSyncing = false;
@@ -318,62 +425,103 @@
     return syncConfig.role === "guardian";
   }
 
+  function recordWinCounts() {
+    const today = getLocalDateKey();
+    const doneTodayTasks = state.tasks.filter(isCompletedToday);
+    const mustDone = doneTodayTasks.filter((t) => t.tier === "must").length;
+    const totalDone = doneTodayTasks.length;
+    const existing = state.dailyWins[today] || { mustDone: 0, totalDone: 0 };
+    // Preserve any earlier wrapped-up wins added to today's record
+    return {
+      today,
+      mustDone: Math.max(existing.mustDone, mustDone),
+      totalDone: Math.max(existing.totalDone, totalDone)
+    };
+  }
+
+  function syncDailyWinDelta(task, delta) {
+    const today = getLocalDateKey();
+    const current = state.dailyWins[today] || { mustDone: 0, totalDone: 0 };
+    const nextTotal = Math.max(0, current.totalDone + delta);
+    const nextMust =
+      task.tier === "must" ? Math.max(0, current.mustDone + delta) : current.mustDone;
+    state.dailyWins[today] = { mustDone: nextMust, totalDone: nextTotal };
+  }
+
   function touchAndSave() {
     state.updatedAt = new Date().toISOString();
     saveStateRaw(state);
     scheduleAutoSync();
   }
 
-  // DOM references
+  // DOM helper
   const $ = (id) => document.getElementById(id);
 
   const elOwnerHeader = $("owner-header");
+  const elSummaryBar = $("summary-bar");
+  const elSummaryMustLabel = $("summary-must-label");
+  const elSummaryMustBar = $("summary-must-bar");
+  const elSummaryDoneCount = $("summary-done-count");
+  const elSummaryDayWon = $("summary-day-won");
+  const elBtnDesktopSettings = $("btn-desktop-settings");
+
   const elOwnerMain = $("owner-main");
   const elOwnerTabBar = $("owner-tab-bar");
   const elHeaderDate = $("header-date");
-  const elGuardianMessagesBanner = $("guardian-messages-banner");
   const tabButtons = Array.from(document.querySelectorAll(".tab-btn"));
   const tabPanels = {
     now: $("tab-now"),
+    goals: $("tab-goals"),
     body: $("tab-body"),
     settings: $("tab-settings")
   };
 
   // NOW elements
+  const elGuardianMessagesBanner = $("guardian-messages-banner");
+  const elDockCount = $("dock-count");
+  const elActiveDockList = $("active-dock-list");
+  const elInlineCrumbForm = $("inline-crumb-form");
+  const elInlineCrumbInput = $("inline-crumb-input");
+  const elInlineCrumbSkip = $("inline-crumb-skip");
+
+  const elParkForm = $("park-thought-form");
+  const elParkInput = $("park-thought-input");
+  const elParkTierToggle = $("park-tier-toggle");
+
   const filterButtons = Array.from(document.querySelectorAll("[data-energy]"));
+  const elGoalFilterRow = $("goal-filter-row");
+
   const elDriftBanner = $("drift-banner");
   const elDriftTime = $("drift-time");
   const elDriftProgress = $("drift-progress");
   const elDriftDismiss = $("drift-dismiss");
 
-  const elNowCard = $("now-card");
-  const elNowEyebrow = $("now-eyebrow");
-  const elNowEnergyBadge = $("now-energy-badge");
-  const elNowEmpty = $("now-empty");
-  const elNowEmptyTitle = $("now-empty-title");
-  const elNowEmptySub = $("now-empty-sub");
-  const elNowContent = $("now-content");
-  const elNowTitle = $("now-title");
-  const elNowFirstStepWrap = $("now-first-step-wrap");
-  const elNowFirstStep = $("now-first-step");
-  const elNowBreadcrumbWrap = $("now-breadcrumb-wrap");
-  const elNowBreadcrumb = $("now-breadcrumb");
-  const elNowTimerWrap = $("now-timer-wrap");
-  const elNowTimerText = $("now-timer-text");
-  const elNowTimerBar = $("now-timer-bar");
-
-  const elBtnPrimary = $("btn-primary");
-  const elBtnPause = $("btn-pause");
-  const elBtnDrifted = $("btn-drifted");
   const elBtnAdd = $("btn-add");
+  const elBtnDrifted = $("btn-drifted");
   const elBtnFresh = $("btn-fresh");
+  const elNowNotice = $("now-notice");
+
+  const elMustWipBadge = $("must-wip-badge");
+  const elMustWipWarning = $("must-wip-warning");
+  const elTierMustList = $("tier-must-list");
+  const elTryCountBadge = $("try-count-badge");
+  const elTierTryList = $("tier-try-list");
+  const elBetterCountBadge = $("better-count-badge");
+  const elTierBetterList = $("tier-better-list");
+
+  const elLaterDrawer = $("later-drawer");
+  const elLaterList = $("later-list");
   const elBtnAskHelp = $("btn-ask-help");
   const elHelpStatus = $("help-status");
 
-  const elNextEnergyBadge = $("next-energy-badge");
-  const elNextTitle = $("next-title");
-  const elLaterDrawer = $("later-drawer");
-  const elLaterList = $("later-list");
+  // GOALS & DONE TODAY elements
+  const elGoalsList = $("goals-list");
+  const elArchivedGoalsDrawer = $("archived-goals-drawer");
+  const elArchivedGoalsList = $("archived-goals-list");
+  const elDoneTodayBadge = $("done-today-badge");
+  const elDoneTodayList = $("done-today-list");
+  const elBtnWrapUp = $("btn-wrap-up");
+  const elWrapUpStatus = $("wrapup-status");
 
   // DAY + BODY elements
   const elBlocksList = $("blocks-list");
@@ -397,6 +545,9 @@
   const elBtnCopyGuardianLink = $("btn-copy-guardian-link");
   const elGuardianLinkStatus = $("guardian-link-status");
   const elBtnExportJson = $("btn-export-json");
+  const elBtnImportJson = $("btn-import-json");
+  const elImportInput = $("import-file-input");
+  const elBackupStatus = $("backup-status");
 
   // Guardian Monitor elements
   const elGuardianView = $("guardian-view");
@@ -425,9 +576,6 @@
   const elGSupportInput = $("g-support-input");
   const elBtnGuardianSend = $("btn-guardian-send");
   const elGSupportStatus = $("g-support-status");
-  const elBtnImportJson = $("btn-import-json");
-  const elImportInput = $("import-file-input");
-  const elBackupStatus = $("backup-status");
 
   // Toast
   const elUndoToast = $("undo-toast");
@@ -437,11 +585,22 @@
   // Dialogs
   const dialogAddTask = $("dialog-add-task");
   const formAddTask = $("form-add-task");
+  const elDialogAddTitle = $("dialog-add-title");
   const elAddNote = $("dialog-add-note");
   const elInputTaskTitle = $("input-task-title");
   const elInputTaskStep = $("input-task-step");
+  const elInputTaskCue = $("input-task-cue");
   const elInputTaskTimer = $("input-task-timer");
+  const elInputTaskGoal = $("input-task-goal");
   const taskEnergyButtons = Array.from(document.querySelectorAll("[data-task-energy]"));
+  const taskTierButtons = Array.from(document.querySelectorAll("[data-task-tier]"));
+
+  const dialogGoal = $("dialog-goal");
+  const formGoal = $("form-goal");
+  const elDialogGoalTitle = $("dialog-goal-title");
+  const elInputGoalTitle = $("input-goal-title");
+  const elInputGoalDate = $("input-goal-date");
+  const goalColorButtons = Array.from(document.querySelectorAll("[data-goal-color]"));
 
   const dialogPause = $("dialog-pause");
   const formPause = $("form-pause");
@@ -468,11 +627,45 @@
   const elBtnBrownNoise = $("btn-brown-noise");
   const elBtnSensoryClose = $("btn-sensory-close");
 
-  // Helpers for NOW queue
+  // Helpers
+  function showNowNotice(msg) {
+    if (noticeTimerId) clearTimeout(noticeTimerId);
+    elNowNotice.textContent = msg;
+    elNowNotice.hidden = false;
+    noticeTimerId = setTimeout(() => {
+      elNowNotice.hidden = true;
+      noticeTimerId = null;
+    }, 3500);
+  }
+
+  function getNextOrder() {
+    if (state.tasks.length === 0) return 0;
+    return Math.max(...state.tasks.map((t) => t.order)) + 1;
+  }
+
+  function getGoalById(goalId) {
+    if (!goalId) return null;
+    return state.goals.find((g) => g.id === goalId) || null;
+  }
+
+  function getEnergyBadgeClass(energy) {
+    if (energy === "low") return "tag tag-sage";
+    if (energy === "deep") return "tag tag-amber";
+    return "tag tag-slate";
+  }
+
+  function getPinnedActiveTasks() {
+    return state.tasks
+      .filter((t) => t.status === "active" && t.pinned)
+      .sort((a, b) => a.order - b.order)
+      .slice(0, MAX_PINNED_THREADS);
+  }
+
   function getActiveFilteredTasks() {
     return state.tasks
       .filter((t) => t.status === "active")
       .filter((t) => energyFilter === "all" || t.energy === energyFilter)
+      .filter((t) => goalFilter === "all" || t.goalId === goalFilter)
       .sort((a, b) => a.order - b.order);
   }
 
@@ -482,82 +675,396 @@
       .sort((a, b) => a.order - b.order);
   }
 
-  function getNextOrder() {
-    if (state.tasks.length === 0) return 0;
-    return Math.max(...state.tasks.map((t) => t.order)) + 1;
+  function getCurrentRunningOrFocusedTask() {
+    const running = state.tasks.find((t) => t.status === "active" && t.started);
+    if (running) return running;
+    if (focusedTaskId) {
+      const focused = state.tasks.find((t) => t.status === "active" && t.id === focusedTaskId);
+      if (focused) return focused;
+    }
+    return getPinnedActiveTasks()[0] || getActiveFilteredTasks()[0] || null;
   }
 
-  function getEnergyBadgeClass(energy) {
-    if (energy === "low") return "tag tag-sage";
-    if (energy === "deep") return "tag tag-amber";
-    return "tag tag-slate";
+  function cycleTierValue(current) {
+    const idx = TIER_ORDER.indexOf(current);
+    return TIER_ORDER[(idx + 1) % TIER_ORDER.length];
   }
 
-  // Renderers
+  // Task actions
+  function startTask(task) {
+    // Pause any other currently running task calmly
+    state.tasks.forEach((other) => {
+      if (other.id !== task.id && other.status === "active" && other.started) {
+        other.started = false;
+        other.timerEndAt = null;
+      }
+    });
+    task.started = true;
+    focusedTaskId = task.id;
+    if (task.timerDurationMin && !task.timerEndAt) {
+      task.timerEndAt = new Date(Date.now() + task.timerDurationMin * 60000).toISOString();
+    }
+    touchAndSave();
+    renderNowTab();
+    renderSummaryBar();
+  }
+
+  function completeTask(task) {
+    task.status = "done";
+    task.started = false;
+    task.pinned = false;
+    task.timerEndAt = null;
+    task.completedAt = new Date().toISOString();
+    if (focusedTaskId === task.id) focusedTaskId = null;
+    if (inlineCrumbTaskId === task.id) inlineCrumbTaskId = null;
+    syncDailyWinDelta(task, 1);
+    touchAndSave();
+    showUndoToast(task.id);
+    renderSummaryBar();
+    renderNowTab();
+    renderGoalsAndDoneTab();
+  }
+
+  function undoCompletedTask(taskId) {
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!task || task.status !== "done") return;
+    task.status = "active";
+    task.completedAt = null;
+    task.started = false;
+    task.timerEndAt = null;
+    syncDailyWinDelta(task, -1);
+    hideUndoToast();
+    touchAndSave();
+    renderSummaryBar();
+    renderNowTab();
+    renderGoalsAndDoneTab();
+  }
+
+  function switchActiveThread(nextTask) {
+    const prevRunning = state.tasks.find(
+      (t) => t.status === "active" && t.started && t.id !== nextTask.id
+    );
+    const prevFocused =
+      !prevRunning && focusedTaskId && focusedTaskId !== nextTask.id
+        ? state.tasks.find((t) => t.status === "active" && t.id === focusedTaskId)
+        : null;
+
+    const departing = prevRunning || prevFocused;
+    if (prevRunning) {
+      prevRunning.started = false;
+      prevRunning.timerEndAt = null;
+      touchAndSave();
+    }
+
+    focusedTaskId = nextTask.id;
+
+    if (departing) {
+      inlineCrumbTaskId = departing.id;
+      elInlineCrumbInput.value = departing.breadcrumb || "";
+      elInlineCrumbInput.placeholder = `Left off at (${departing.title.slice(0, 28)})...`;
+      elInlineCrumbForm.hidden = false;
+      renderNowTab();
+      elInlineCrumbInput.focus();
+    } else {
+      renderNowTab();
+    }
+  }
+
+  // Render: Top Summary Bar
+  function renderSummaryBar() {
+    const activeMust = state.tasks.filter((t) => t.status === "active" && t.tier === "must").length;
+    const doneToday = state.tasks.filter(isCompletedToday);
+    const mustDoneFromTasks = doneToday.filter((t) => t.tier === "must").length;
+    const storedWin = state.dailyWins[getLocalDateKey()] || { mustDone: 0, totalDone: 0 };
+    const mustDone = Math.max(mustDoneFromTasks, storedWin.mustDone);
+    const totalDone = Math.max(doneToday.length, storedWin.totalDone);
+    const mustTotal = activeMust + mustDone;
+
+    elSummaryMustLabel.textContent = `MUST ${mustDone}/${mustTotal}`;
+    const pct = mustTotal > 0 ? Math.min(100, Math.round((mustDone / mustTotal) * 100)) : 0;
+    elSummaryMustBar.style.width = `${pct}%`;
+    elSummaryDoneCount.textContent = `${totalDone} done`;
+
+    const dayWon = mustTotal > 0 && activeMust === 0 && mustDone > 0;
+    elSummaryDayWon.hidden = !dayWon;
+  }
+
+  // Render: NOW Tab (Dock + Park + Filters + Tiers + Later)
+  function renderTaskCard(task) {
+    const card = document.createElement("article");
+    const isFocused = focusedTaskId === task.id;
+    let cls = "task-card";
+    if (task.started) cls += " is-started";
+    else if (isFocused) cls += " is-focused";
+    card.className = cls;
+
+    const head = document.createElement("div");
+    head.className = "task-card-head";
+
+    const title = document.createElement("h3");
+    title.className = "task-card-title";
+    title.textContent = task.title;
+
+    const tierBtn = document.createElement("button");
+    tierBtn.type = "button";
+    tierBtn.className = "btn-card btn-tier-cycle";
+    tierBtn.dataset.tier = task.tier;
+    tierBtn.title = "Tap to cycle tier";
+    tierBtn.textContent = TIER_LABELS[task.tier];
+    tierBtn.addEventListener("click", () => {
+      task.tier = cycleTierValue(task.tier);
+      touchAndSave();
+      renderSummaryBar();
+      renderNowTab();
+    });
+
+    head.appendChild(title);
+    head.appendChild(tierBtn);
+    card.appendChild(head);
+
+    // Compact metadata pills (Energy, When/Cue, Goal)
+    const pills = document.createElement("div");
+    pills.className = "task-meta-pills";
+
+    const energyTag = document.createElement("span");
+    energyTag.className = getEnergyBadgeClass(task.energy);
+    energyTag.textContent = ENERGY_LABELS[task.energy] || "Steady";
+    pills.appendChild(energyTag);
+
+    if (task.whenCue) {
+      const cueTag = document.createElement("span");
+      cueTag.className = "tag";
+      cueTag.textContent = task.whenCue;
+      pills.appendChild(cueTag);
+    }
+
+    const goal = getGoalById(task.goalId);
+    if (goal) {
+      const goalTag = document.createElement("span");
+      goalTag.className = "tag";
+      const dot = document.createElement("span");
+      dot.className = "tier-dot";
+      dot.style.background = goal.color;
+      goalTag.appendChild(dot);
+      goalTag.appendChild(document.createTextNode(goal.title));
+      pills.appendChild(goalTag);
+    }
+
+    card.appendChild(pills);
+
+    if (task.firstStep) {
+      const step = document.createElement("p");
+      step.className = "task-detail-line";
+      step.textContent = `2m start: ${task.firstStep}`;
+      card.appendChild(step);
+    }
+
+    if (task.breadcrumb) {
+      const crumb = document.createElement("p");
+      crumb.className = "task-detail-line task-detail-crumb";
+      crumb.textContent = `Left off: ${task.breadcrumb}`;
+      card.appendChild(crumb);
+    }
+
+    // Running countdown timer (updated directly via textContent in tick!)
+    if (task.started && task.timerEndAt) {
+      const timerRow = document.createElement("div");
+      timerRow.className = "task-card-timer";
+      const label = document.createElement("span");
+      label.className = "meta-label";
+      label.textContent = "Window";
+      const timeSpan = document.createElement("span");
+      timeSpan.className = "timer-text";
+      const rem = Date.parse(task.timerEndAt) - Date.now();
+      timeSpan.textContent = rem > 0 ? formatCountdown(rem) : "Complete";
+      timerRow.appendChild(label);
+      timerRow.appendChild(timeSpan);
+      card.appendChild(timerRow);
+      activeTimerNodes.set(task.id, timeSpan);
+    }
+
+    // Actions row
+    const actions = document.createElement("div");
+    actions.className = "task-card-actions";
+
+    const primaryBtn = document.createElement("button");
+    primaryBtn.type = "button";
+    primaryBtn.className = "btn-card btn-card-primary";
+    primaryBtn.textContent = task.started ? "Done" : "Start";
+    primaryBtn.addEventListener("click", () => {
+      if (task.started) completeTask(task);
+      else startTask(task);
+    });
+    actions.appendChild(primaryBtn);
+
+    const pauseBtn = document.createElement("button");
+    pauseBtn.type = "button";
+    pauseBtn.className = "btn-card";
+    pauseBtn.textContent = "Pause";
+    pauseBtn.addEventListener("click", () => {
+      pauseDialogTaskId = task.id;
+      elInputBreadcrumb.value = task.breadcrumb || "";
+      dialogPause.showModal();
+      elInputBreadcrumb.focus();
+    });
+    actions.appendChild(pauseBtn);
+
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = "btn-card btn-card-pin";
+    pinBtn.setAttribute("aria-pressed", String(task.pinned));
+    pinBtn.textContent = task.pinned ? "Pinned" : "Pin";
+    pinBtn.addEventListener("click", () => {
+      if (!task.pinned) {
+        const pinnedCount = state.tasks.filter((t) => t.status === "active" && t.pinned).length;
+        if (pinnedCount >= MAX_PINNED_THREADS) {
+          showNowNotice("Unpin a thread first (max 3 Active Threads).");
+          return;
+        }
+        task.pinned = true;
+      } else {
+        task.pinned = false;
+      }
+      touchAndSave();
+      renderNowTab();
+    });
+    actions.appendChild(pinBtn);
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn-card";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => openTaskDialog({ editTask: task }));
+    actions.appendChild(editBtn);
+
+    card.appendChild(actions);
+    return card;
+  }
+
+  function renderDock() {
+    const pinned = getPinnedActiveTasks();
+    elDockCount.textContent = `${pinned.length} / ${MAX_PINNED_THREADS}`;
+    elActiveDockList.textContent = "";
+
+    for (let i = 0; i < MAX_PINNED_THREADS; i += 1) {
+      const task = pinned[i];
+      if (!task) {
+        const slot = document.createElement("div");
+        slot.className = "dock-slot dock-slot-empty";
+        slot.textContent = i === 0 && pinned.length === 0 ? "Pin a task" : "Open slot";
+        elActiveDockList.appendChild(slot);
+        continue;
+      }
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      let cls = "dock-slot";
+      if (task.started) cls += " is-running";
+      else if (focusedTaskId === task.id) cls += " is-current";
+      btn.className = cls;
+      btn.setAttribute("aria-pressed", String(focusedTaskId === task.id || task.started));
+      btn.addEventListener("click", () => switchActiveThread(task));
+
+      const title = document.createElement("span");
+      title.className = "dock-slot-title";
+      title.textContent = task.title;
+
+      const meta = document.createElement("span");
+      meta.className = "dock-slot-meta";
+      const dot = document.createElement("span");
+      dot.className = `tier-dot dot-${task.tier}`;
+      meta.appendChild(dot);
+      meta.appendChild(document.createTextNode(task.started ? "Active" : TIER_LABELS[task.tier]));
+
+      btn.appendChild(title);
+      btn.appendChild(meta);
+      elActiveDockList.appendChild(btn);
+    }
+
+    elInlineCrumbForm.hidden = !inlineCrumbTaskId;
+  }
+
+  function renderGoalFilterChips() {
+    const activeGoals = state.goals.filter((g) => !g.archived);
+    if (goalFilter !== "all" && !activeGoals.some((g) => g.id === goalFilter)) {
+      goalFilter = "all";
+    }
+    elGoalFilterRow.textContent = "";
+    if (activeGoals.length === 0) {
+      elGoalFilterRow.hidden = true;
+      return;
+    }
+
+    elGoalFilterRow.hidden = false;
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "goal-chip";
+    allBtn.textContent = "All goals";
+    allBtn.setAttribute("aria-pressed", String(goalFilter === "all"));
+    allBtn.addEventListener("click", () => {
+      goalFilter = "all";
+      renderNowTab();
+    });
+    elGoalFilterRow.appendChild(allBtn);
+
+    activeGoals.forEach((goal) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "goal-chip";
+      chip.style.setProperty("--chip-color", goal.color);
+      chip.setAttribute("aria-pressed", String(goalFilter === goal.id));
+      const dot = document.createElement("span");
+      dot.className = "tier-dot";
+      dot.style.background = goal.color;
+      chip.appendChild(dot);
+      chip.appendChild(document.createTextNode(goal.title));
+      chip.addEventListener("click", () => {
+        goalFilter = goal.id;
+        renderNowTab();
+      });
+      elGoalFilterRow.appendChild(chip);
+    });
+  }
+
   function renderNowTab() {
+    activeTimerNodes.clear();
+
+    renderDock();
+
     filterButtons.forEach((btn) => {
       btn.setAttribute("aria-pressed", String(btn.dataset.energy === energyFilter));
     });
+    renderGoalFilterChips();
 
     const filtered = getActiveFilteredTasks();
-    const nowTask = filtered[0] || null;
-    const nextTask = filtered[1] || null;
+    const mustTasks = filtered.filter((t) => t.tier === "must");
+    const tryTasks = filtered.filter((t) => t.tier === "try");
+    const betterTasks = filtered.filter((t) => t.tier === "better");
 
-    if (!nowTask) {
-      elNowCard.classList.remove("is-started");
-      elNowEyebrow.textContent = "NOW";
-      elNowEnergyBadge.hidden = true;
-      elNowEmpty.hidden = false;
-      elNowContent.hidden = true;
+    // Soft WIP limit badge uses total active MUST count (unfiltered)
+    const totalActiveMust = state.tasks.filter((t) => t.status === "active" && t.tier === "must").length;
+    elMustWipBadge.textContent = `${totalActiveMust} / ${MUST_WIP_LIMIT}`;
+    elMustWipBadge.classList.toggle("is-over", totalActiveMust > MUST_WIP_LIMIT);
+    elMustWipWarning.hidden = totalActiveMust <= MUST_WIP_LIMIT;
 
-      if (energyFilter === "all") {
-        elNowEmptyTitle.textContent = "Quiet slate.";
-        elNowEmptySub.textContent = "Pick one small thing to bring into view.";
-      } else {
-        elNowEmptyTitle.textContent = `Nothing for ${ENERGY_LABELS[energyFilter]}.`;
-        elNowEmptySub.textContent = "Switch filter or add a task for this energy.";
+    elTryCountBadge.textContent = String(tryTasks.length);
+    elBetterCountBadge.textContent = String(betterTasks.length);
+
+    function fillTierList(container, items, emptyText) {
+      container.textContent = "";
+      if (items.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "empty-line";
+        empty.textContent = emptyText;
+        container.appendChild(empty);
+        return;
       }
-
-      elBtnPrimary.textContent = "Add a task";
-      elBtnPause.disabled = true;
-    } else {
-      elNowCard.classList.toggle("is-started", nowTask.started);
-      elNowEyebrow.textContent = nowTask.started ? "NOW · IN PROGRESS" : "NOW";
-      elNowEnergyBadge.hidden = false;
-      elNowEnergyBadge.textContent = ENERGY_LABELS[nowTask.energy] || "Steady";
-      elNowEnergyBadge.className = getEnergyBadgeClass(nowTask.energy);
-
-      elNowEmpty.hidden = true;
-      elNowContent.hidden = false;
-      elNowTitle.textContent = nowTask.title;
-
-      if (nowTask.firstStep) {
-        elNowFirstStepWrap.hidden = false;
-        elNowFirstStep.textContent = nowTask.firstStep;
-      } else {
-        elNowFirstStepWrap.hidden = true;
-      }
-
-      if (nowTask.breadcrumb) {
-        elNowBreadcrumbWrap.hidden = false;
-        elNowBreadcrumb.textContent = nowTask.breadcrumb;
-      } else {
-        elNowBreadcrumbWrap.hidden = true;
-      }
-
-      elBtnPrimary.textContent = nowTask.started ? "Done" : "Start";
-      elBtnPause.disabled = false;
+      items.forEach((t) => container.appendChild(renderTaskCard(t)));
     }
 
-    // NEXT preview (muted single card)
-    if (!nextTask) {
-      elNextTitle.textContent = "Nothing lined up right now.";
-      elNextEnergyBadge.hidden = true;
-    } else {
-      elNextTitle.textContent = nextTask.title;
-      elNextEnergyBadge.hidden = false;
-      elNextEnergyBadge.textContent = ENERGY_LABELS[nextTask.energy] || "Steady";
-    }
+    fillTierList(elTierMustList, mustTasks, "No MUST tasks right now.");
+    fillTierList(elTierTryList, tryTasks, "No TRY TO tasks queued.");
+    fillTierList(elTierBetterList, betterTasks, "Nothing parked in BETTER IF.");
 
     // Collapsed Later drawer
     const later = getLaterTasks();
@@ -574,17 +1081,14 @@
 
         const info = document.createElement("div");
         info.className = "later-item-info";
-
         const title = document.createElement("span");
         title.className = "later-item-title";
         title.textContent = task.title;
-
         const meta = document.createElement("span");
         meta.className = "later-item-meta";
         meta.textContent = task.breadcrumb
-          ? `${ENERGY_LABELS[task.energy]} · ${task.breadcrumb}`
-          : ENERGY_LABELS[task.energy];
-
+          ? `${TIER_LABELS[task.tier]} · ${ENERGY_LABELS[task.energy]} · ${task.breadcrumb}`
+          : `${TIER_LABELS[task.tier]} · ${ENERGY_LABELS[task.energy]}`;
         info.appendChild(title);
         info.appendChild(meta);
 
@@ -598,7 +1102,8 @@
           task.timerEndAt = null;
           task.order = getNextOrder();
           touchAndSave();
-          renderAll();
+          renderSummaryBar();
+          renderNowTab();
         });
 
         row.appendChild(info);
@@ -610,8 +1115,141 @@
     updateTimers();
   }
 
+  // Render: Goals & Done Today Tab / Right Column
+  function renderGoalsAndDoneTab() {
+    const activeGoals = state.goals.filter((g) => !g.archived);
+    const archivedGoals = state.goals.filter((g) => g.archived);
+
+    function createGoalCard(goal) {
+      const linked = state.tasks.filter((t) => t.goalId === goal.id);
+      const completed = linked.filter((t) => t.status === "done").length;
+      const total = linked.length;
+      const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+
+      const card = document.createElement("article");
+      card.className = "goal-card";
+      card.style.setProperty("--goal-color", goal.color);
+
+      const head = document.createElement("div");
+      head.className = "goal-head";
+
+      const title = document.createElement("h3");
+      title.className = "goal-title";
+      title.textContent = goal.title;
+
+      const meta = document.createElement("span");
+      meta.className = "goal-meta";
+      meta.textContent = `${completed}/${total}${goal.targetDate ? ` · ${goal.targetDate}` : ""}`;
+
+      head.appendChild(title);
+      head.appendChild(meta);
+      card.appendChild(head);
+
+      const track = document.createElement("div");
+      track.className = "progress-track";
+      const fill = document.createElement("div");
+      fill.className = "progress-fill";
+      fill.style.width = `${pct}%`;
+      fill.style.background = goal.color;
+      track.appendChild(fill);
+      card.appendChild(track);
+
+      const actions = document.createElement("div");
+      actions.className = "goal-actions";
+
+      if (!goal.archived) {
+        const addTaskBtn = document.createElement("button");
+        addTaskBtn.type = "button";
+        addTaskBtn.className = "btn-card";
+        addTaskBtn.textContent = "+ Task";
+        addTaskBtn.addEventListener("click", () => openTaskDialog({ presetGoalId: goal.id }));
+        actions.appendChild(addTaskBtn);
+      }
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn-card";
+      editBtn.textContent = "Edit";
+      editBtn.addEventListener("click", () => openGoalDialog(goal));
+      actions.appendChild(editBtn);
+
+      const archiveBtn = document.createElement("button");
+      archiveBtn.type = "button";
+      archiveBtn.className = "btn-card";
+      archiveBtn.textContent = goal.archived ? "Restore" : "Archive";
+      archiveBtn.addEventListener("click", () => {
+        goal.archived = !goal.archived;
+        touchAndSave();
+        renderNowTab();
+        renderGoalsAndDoneTab();
+      });
+      actions.appendChild(archiveBtn);
+
+      card.appendChild(actions);
+      return card;
+    }
+
+    elGoalsList.textContent = "";
+    if (activeGoals.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty-line";
+      empty.textContent = "No goals yet. Add one to group small wins.";
+      elGoalsList.appendChild(empty);
+    } else {
+      activeGoals.forEach((g) => elGoalsList.appendChild(createGoalCard(g)));
+    }
+
+    elArchivedGoalsList.textContent = "";
+    if (archivedGoals.length === 0) {
+      elArchivedGoalsDrawer.hidden = true;
+    } else {
+      elArchivedGoalsDrawer.hidden = false;
+      archivedGoals.forEach((g) => elArchivedGoalsList.appendChild(createGoalCard(g)));
+    }
+
+    // Done Today list
+    const doneToday = state.tasks
+      .filter(isCompletedToday)
+      .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt));
+
+    elDoneTodayBadge.textContent = String(doneToday.length);
+    elDoneTodayList.textContent = "";
+    if (doneToday.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty-line";
+      empty.textContent = "No completions logged today yet.";
+      elDoneTodayList.appendChild(empty);
+    } else {
+      doneToday.forEach((task) => {
+        const row = document.createElement("div");
+        row.className = "done-row";
+
+        const info = document.createElement("div");
+        info.className = "done-info";
+        const title = document.createElement("span");
+        title.className = "done-title";
+        title.textContent = task.title;
+        const meta = document.createElement("span");
+        meta.className = "done-meta";
+        meta.textContent = `${TIER_LABELS[task.tier]} · ${formatTimeHHMM(task.completedAt)}`;
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        const undoBtn = document.createElement("button");
+        undoBtn.type = "button";
+        undoBtn.className = "btn btn-quiet btn-compact";
+        undoBtn.textContent = "Undo";
+        undoBtn.addEventListener("click", () => undoCompletedTask(task.id));
+
+        row.appendChild(info);
+        row.appendChild(undoBtn);
+        elDoneTodayList.appendChild(row);
+      });
+    }
+  }
+
+  // Render: DAY + BODY
   function renderBodyTab() {
-    // Blocks
     const sortedBlocks = [...state.blocks].sort(
       (a, b) => parseStartMinutes(a.start) - parseStartMinutes(b.start)
     );
@@ -638,17 +1276,14 @@
 
         const main = document.createElement("div");
         main.className = "block-main";
-
         const title = document.createElement("span");
         title.className = "block-title";
         title.textContent = block.title;
-
         const startMin = parseStartMinutes(block.start);
         const endMin = Math.min(23 * 60 + 59, startMin + block.durationMin);
         const time = document.createElement("span");
         time.className = "block-time";
         time.textContent = `${block.start}–${minutesToHHMM(endMin)} · ${block.durationMin}m`;
-
         main.appendChild(title);
         main.appendChild(time);
 
@@ -663,24 +1298,18 @@
         if (block.kind === "flexible") {
           const footer = document.createElement("div");
           footer.className = "block-footer";
-
           const shiftBtn = document.createElement("button");
           shiftBtn.type = "button";
           shiftBtn.className = "btn btn-quiet btn-compact";
           shiftBtn.textContent = "Shift +30m";
           const atCap = startMin >= MAX_BLOCK_START_MIN;
           shiftBtn.disabled = atCap;
-          if (atCap) {
-            shiftBtn.setAttribute("aria-disabled", "true");
-          }
+          if (atCap) shiftBtn.setAttribute("aria-disabled", "true");
           shiftBtn.addEventListener("click", () => {
-            const current = parseStartMinutes(block.start);
-            const next = Math.min(MAX_BLOCK_START_MIN, current + 30);
-            block.start = minutesToHHMM(next);
+            block.start = minutesToHHMM(Math.min(MAX_BLOCK_START_MIN, parseStartMinutes(block.start) + 30));
             touchAndSave();
             renderBodyTab();
           });
-
           footer.appendChild(shiftBtn);
           row.appendChild(footer);
         }
@@ -689,7 +1318,6 @@
       });
     }
 
-    // Water
     const waterMl = state.body.waterMl;
     const goalMl = state.body.waterGoalMl || DEFAULT_WATER_GOAL_ML;
     const pct = Math.min(100, Math.round((waterMl / goalMl) * 100));
@@ -699,7 +1327,6 @@
     elWaterBar.style.width = `${pct}%`;
     elBtnWaterSub.disabled = waterMl <= 0;
 
-    // Meds
     const nowMs = Date.now();
     elMedsList.textContent = "";
     if (state.body.meds.length === 0) {
@@ -710,35 +1337,27 @@
     } else {
       state.body.meds.forEach((med) => {
         const takenMs = med.takenAt ? Date.parse(med.takenAt) : NaN;
-        const unlockMs = Number.isFinite(takenMs) ? takenMs + med.cooldownMin * 60000 : 0;
-        const locked = Number.isFinite(takenMs) && unlockMs > nowMs;
+        const locked = Number.isFinite(takenMs) && takenMs + med.cooldownMin * 60000 > nowMs;
 
         const row = document.createElement("div");
         row.className = locked ? "med-row is-locked" : "med-row";
 
         const head = document.createElement("div");
         head.className = "med-head";
-
         const name = document.createElement("span");
         name.className = "med-name";
         name.textContent = med.name;
-
         const tag = document.createElement("span");
         tag.className = locked ? "tag tag-amber" : "tag tag-muted";
         tag.textContent = locked ? "Locked" : `${med.cooldownMin}m lock`;
-
         head.appendChild(name);
         head.appendChild(tag);
 
         const meta = document.createElement("span");
         meta.className = "med-meta";
-        if (locked) {
-          meta.textContent = `Taken at ${formatTimeHHMM(med.takenAt)} - cooldown active`;
-        } else if (med.takenAt) {
-          meta.textContent = `Last taken at ${formatTimeHHMM(med.takenAt)}. Cooldown complete.`;
-        } else {
-          meta.textContent = "Not logged yet today.";
-        }
+        if (locked) meta.textContent = `Taken at ${formatTimeHHMM(med.takenAt)} - cooldown active`;
+        else if (med.takenAt) meta.textContent = `Last taken at ${formatTimeHHMM(med.takenAt)}. Cooldown complete.`;
+        else meta.textContent = "Not logged yet today.";
 
         const btn = document.createElement("button");
         btn.type = "button";
@@ -764,21 +1383,14 @@
       });
     }
 
-    // Meals
     mealButtons.forEach((btn) => {
-      const mealKey = btn.dataset.meal;
-      const done = Boolean(state.body.meals[mealKey]);
-      btn.setAttribute("aria-pressed", String(done));
+      btn.setAttribute("aria-pressed", String(Boolean(state.body.meals[btn.dataset.meal])));
     });
   }
 
   function renderSettingsTab() {
-    if (document.activeElement !== elSyncUrl) {
-      elSyncUrl.value = syncConfig.url;
-    }
-    if (document.activeElement !== elSyncSecret) {
-      elSyncSecret.value = syncConfig.secret;
-    }
+    if (document.activeElement !== elSyncUrl) elSyncUrl.value = syncConfig.url;
+    if (document.activeElement !== elSyncSecret) elSyncSecret.value = syncConfig.secret;
     if (document.activeElement !== elSyncGuardianSecret) {
       elSyncGuardianSecret.value = syncConfig.guardianSecret;
     }
@@ -786,9 +1398,7 @@
   }
 
   function formatSyncStatus() {
-    if (!syncConfig.lastSyncedAt) {
-      return syncConfig.lastStatus || "Not synced yet.";
-    }
+    if (!syncConfig.lastSyncedAt) return syncConfig.lastStatus || "Not synced yet.";
     return `${syncConfig.lastStatus} (${formatTimeHHMM(syncConfig.lastSyncedAt)})`;
   }
 
@@ -800,8 +1410,7 @@
     if (diffSec < 60) return `Updated ${diffSec}s ago`;
     const mins = Math.floor(diffSec / 60);
     if (mins < 60) return `Updated ${mins}m ago`;
-    const hrs = Math.floor(mins / 60);
-    return `Updated ${hrs}h ago`;
+    return `Updated ${Math.floor(mins / 60)}h ago`;
   }
 
   function normalizeMessages(rawList) {
@@ -820,7 +1429,9 @@
 
   function getIncomingGuardianMessages() {
     return bridgeMessages.filter(
-      (m) => m.from === "guardian" || (m.from !== "owner" && (m.kind === "nudge" || m.kind === "suggest_task"))
+      (m) =>
+        m.from === "guardian" ||
+        (m.from !== "owner" && (m.kind === "nudge" || m.kind === "suggest_task"))
     );
   }
 
@@ -864,10 +1475,16 @@
             started: false,
             timerEndAt: null,
             timerDurationMin: null,
-            order: getNextOrder()
+            order: getNextOrder(),
+            tier: "try",
+            goalId: null,
+            whenCue: "",
+            pinned: false,
+            completedAt: null
           });
           touchAndSave();
           dismissBridgeMessage(msg.id);
+          renderSummaryBar();
           renderNowTab();
         });
         actions.appendChild(addBtn);
@@ -877,9 +1494,7 @@
       dismissBtn.type = "button";
       dismissBtn.className = "btn btn-quiet btn-compact";
       dismissBtn.textContent = "Dismiss";
-      dismissBtn.addEventListener("click", () => {
-        dismissBridgeMessage(msg.id);
-      });
+      dismissBtn.addEventListener("click", () => dismissBridgeMessage(msg.id));
       actions.appendChild(dismissBtn);
 
       card.appendChild(label);
@@ -892,6 +1507,7 @@
   function applyModeVisibility() {
     const guardian = isGuardianMode();
     elOwnerHeader.hidden = guardian;
+    elSummaryBar.hidden = guardian;
     elOwnerMain.hidden = guardian;
     elOwnerTabBar.hidden = guardian;
     elGuardianView.hidden = !guardian;
@@ -900,6 +1516,19 @@
       hideUndoToast();
     } else {
       stopGuardianPolling();
+      syncDesktopSettingsVisibility();
+    }
+  }
+
+  function syncDesktopSettingsVisibility() {
+    const isDesktop = window.matchMedia && window.matchMedia("(min-width: 960px)").matches;
+    if (isDesktop) {
+      tabPanels.settings.hidden = !desktopSettingsOpen;
+      elBtnDesktopSettings.textContent = desktopSettingsOpen ? "Hide Settings" : "Settings";
+    } else {
+      Object.entries(tabPanels).forEach(([key, panel]) => {
+        panel.hidden = key !== activeTab;
+      });
     }
   }
 
@@ -908,7 +1537,6 @@
       monitorLastFetchedAt || (monitorState && monitorState.updatedAt)
     );
 
-    // Highlighted help alerts from Owner
     const helpAlerts = bridgeMessages.filter((m) => m.kind === "help");
     elGuardianHelpAlerts.textContent = "";
     if (helpAlerts.length === 0) {
@@ -918,15 +1546,12 @@
       helpAlerts.forEach((msg) => {
         const card = document.createElement("div");
         card.className = "guardian-msg-card is-help";
-
         const label = document.createElement("span");
         label.className = "guardian-msg-label";
         label.textContent = "Help requested";
-
         const text = document.createElement("p");
         text.className = "guardian-msg-text";
         text.textContent = msg.text;
-
         const actions = document.createElement("div");
         actions.className = "guardian-msg-actions";
         const ackBtn = document.createElement("button");
@@ -935,7 +1560,6 @@
         ackBtn.textContent = "Acknowledge";
         ackBtn.addEventListener("click", () => dismissBridgeMessage(msg.id));
         actions.appendChild(ackBtn);
-
         card.appendChild(label);
         card.appendChild(text);
         card.appendChild(actions);
@@ -947,10 +1571,8 @@
     const activeTasks = viewState.tasks
       .filter((t) => t.status === "active")
       .sort((a, b) => a.order - b.order);
-    const activeTask = activeTasks[0] || null;
-    const pausedWithCrumb = !activeTask
-      ? viewState.tasks.find((t) => t.breadcrumb) || null
-      : null;
+    const activeTask = activeTasks.find((t) => t.started) || activeTasks[0] || null;
+    const pausedWithCrumb = !activeTask ? viewState.tasks.find((t) => t.breadcrumb) || null : null;
 
     if (!activeTask) {
       elGNowEyebrow.textContent = "ACTIVE TASK";
@@ -969,27 +1591,22 @@
       elGNowEnergy.textContent = ENERGY_LABELS[activeTask.energy] || "Steady";
       elGNowEnergy.className = getEnergyBadgeClass(activeTask.energy);
       elGNowTitle.textContent = activeTask.title;
-
-      if (activeTask.firstStep) {
-        elGNowStepWrap.hidden = false;
-        elGNowStep.textContent = activeTask.firstStep;
-      } else {
-        elGNowStepWrap.hidden = true;
-      }
-
-      if (activeTask.breadcrumb) {
-        elGNowBreadcrumbWrap.hidden = false;
-        elGNowBreadcrumb.textContent = activeTask.breadcrumb;
-      } else {
-        elGNowBreadcrumbWrap.hidden = true;
-      }
+      elGNowStepWrap.hidden = !activeTask.firstStep;
+      elGNowStep.textContent = activeTask.firstStep || "";
+      elGNowBreadcrumbWrap.hidden = !activeTask.breadcrumb;
+      elGNowBreadcrumb.textContent = activeTask.breadcrumb || "";
     }
 
-    // Queue & Done count
+    const todayKey = getLocalDateKey();
+    const dailyWinDone =
+      viewState.dailyWins && viewState.dailyWins[todayKey]
+        ? viewState.dailyWins[todayKey].totalDone
+        : 0;
+    const taskDoneCount = viewState.tasks.filter((t) => t.status === "done").length;
     const doneVal =
       typeof monitorDoneCount === "number" && Number.isFinite(monitorDoneCount)
         ? monitorDoneCount
-        : viewState.tasks.filter((t) => t.status === "done").length;
+        : Math.max(dailyWinDone, taskDoneCount);
     elGQueueCounts.textContent = `${activeTasks.length} active · ${doneVal} done`;
 
     elGQueueList.textContent = "";
@@ -999,25 +1616,21 @@
       empty.textContent = "Queue is clear.";
       elGQueueList.appendChild(empty);
     } else {
-      activeTasks.slice(0, 6).forEach((t, idx) => {
+      activeTasks.slice(0, 8).forEach((t) => {
         const row = document.createElement("div");
         row.className = "g-queue-row";
-
         const title = document.createElement("span");
         title.className = "later-item-title";
-        title.textContent = idx === 0 ? `NOW: ${t.title}` : t.title;
-
+        title.textContent = `${TIER_LABELS[t.tier]}: ${t.title}`;
         const badge = document.createElement("span");
         badge.className = "tag tag-muted";
         badge.textContent = ENERGY_LABELS[t.energy] || "Steady";
-
         row.appendChild(title);
         row.appendChild(badge);
         elGQueueList.appendChild(row);
       });
     }
 
-    // Schedule Blocks
     const blocks = [...viewState.blocks].sort(
       (a, b) => parseStartMinutes(a.start) - parseStartMinutes(b.start)
     );
@@ -1031,7 +1644,6 @@
       blocks.forEach((block) => {
         const row = document.createElement("div");
         row.className = block.done ? "g-block-row is-done" : "g-block-row";
-
         const main = document.createElement("div");
         main.className = "block-main";
         const title = document.createElement("span");
@@ -1043,29 +1655,21 @@
         time.textContent = `${block.start}–${minutesToHHMM(endMin)}`;
         main.appendChild(title);
         main.appendChild(time);
-
         const tag = document.createElement("span");
         tag.className = block.kind === "fixed" ? "tag tag-slate" : "tag tag-sage";
         tag.textContent = block.done ? "Done" : block.kind === "fixed" ? "Fixed" : "Flexible";
-
         row.appendChild(main);
         row.appendChild(tag);
         elGBlocksList.appendChild(row);
       });
     }
 
-    // Body (water, meals, meds)
     const waterMl = viewState.body.waterMl;
     const goalMl = viewState.body.waterGoalMl || DEFAULT_WATER_GOAL_ML;
     elGWaterReadout.textContent = `${waterMl} / ${goalMl} mL`;
     elGWaterBar.style.width = `${Math.min(100, Math.round((waterMl / goalMl) * 100))}%`;
 
-    const mealLabels = {
-      breakfast: "Breakfast",
-      lunch: "Lunch",
-      dinner: "Dinner",
-      snack: "Snack"
-    };
+    const mealLabels = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner", snack: "Snack" };
     elGMealsRow.textContent = "";
     MEAL_KEYS.forEach((key) => {
       const done = Boolean(viewState.body.meals[key]);
@@ -1093,28 +1697,20 @@
         const locked = Number.isFinite(takenMs) && takenMs + med.cooldownMin * 60000 > nowMs;
         const row = document.createElement("div");
         row.className = locked ? "med-row is-locked" : "med-row";
-
         const name = document.createElement("span");
         name.className = "med-name";
         name.textContent = med.name;
-
         const meta = document.createElement("span");
         meta.className = "med-meta";
-        if (locked) {
-          meta.textContent = `Taken at ${formatTimeHHMM(med.takenAt)} - cooldown active`;
-        } else if (med.takenAt) {
-          meta.textContent = `Taken at ${formatTimeHHMM(med.takenAt)}`;
-        } else {
-          meta.textContent = "Not logged yet today.";
-        }
-
+        if (locked) meta.textContent = `Taken at ${formatTimeHHMM(med.takenAt)} - cooldown active`;
+        else if (med.takenAt) meta.textContent = `Taken at ${formatTimeHHMM(med.takenAt)}`;
+        else meta.textContent = "Not logged yet today.";
         row.appendChild(name);
         row.appendChild(meta);
         elGMedsList.appendChild(row);
       });
     }
 
-    // Support toggle pills
     supportKindButtons.forEach((btn) => {
       btn.setAttribute("aria-pressed", String(btn.dataset.supportKind === monitorSupportKind));
     });
@@ -1132,8 +1728,10 @@
       renderGuardianView();
       return;
     }
+    renderSummaryBar();
     renderOwnerMessagesBanner();
     renderNowTab();
+    renderGoalsAndDoneTab();
     renderBodyTab();
     renderSettingsTab();
   }
@@ -1142,104 +1740,82 @@
     if (!tabPanels[nextTab]) return;
     activeTab = nextTab;
     tabButtons.forEach((btn) => {
-      const selected = btn.dataset.tab === nextTab;
-      btn.setAttribute("aria-selected", String(selected));
+      btn.setAttribute("aria-selected", String(btn.dataset.tab === nextTab));
     });
-    Object.entries(tabPanels).forEach(([key, panel]) => {
-      panel.hidden = key !== nextTab;
-    });
+    syncDesktopSettingsVisibility();
   }
 
+  // Lightweight direct-DOM timer tick (NO full list re-renders every second)
   function updateTimers() {
     const nowMs = Date.now();
 
-    // Drifted 5-minute gentle reset banner
+    activeTimerNodes.forEach((node, taskId) => {
+      const task = state.tasks.find((t) => t.id === taskId);
+      if (!task || !task.started || !task.timerEndAt) return;
+      const rem = Date.parse(task.timerEndAt) - nowMs;
+      node.textContent = rem > 0 ? formatCountdown(rem) : "Complete";
+    });
+
     if (driftEndMs > nowMs) {
       const remaining = driftEndMs - nowMs;
       elDriftBanner.hidden = false;
       elDriftTime.textContent = formatCountdown(remaining);
-      const pct = Math.max(0, Math.min(100, (remaining / DRIFT_DURATION_MS) * 100));
-      elDriftProgress.style.width = `${pct}%`;
-    } else {
+      elDriftProgress.style.width = `${Math.max(0, Math.min(100, (remaining / DRIFT_DURATION_MS) * 100))}%`;
+    } else if (driftEndMs !== 0 || !elDriftBanner.hidden) {
       driftEndMs = 0;
       elDriftBanner.hidden = true;
     }
 
-    // Optional NOW task countdown bar
-    const nowTask = getActiveFilteredTasks()[0] || null;
-    if (nowTask && nowTask.started && nowTask.timerEndAt) {
-      const endMs = Date.parse(nowTask.timerEndAt);
-      const remaining = endMs - nowMs;
-      if (Number.isFinite(endMs) && remaining > 0) {
-        elNowTimerWrap.hidden = false;
-        elNowTimerText.textContent = formatCountdown(remaining);
-        const totalMs = (nowTask.timerDurationMin || 25) * 60000;
-        const pct = Math.max(0, Math.min(100, (remaining / totalMs) * 100));
-        elNowTimerBar.style.width = `${pct}%`;
-      } else {
-        elNowTimerWrap.hidden = false;
-        elNowTimerText.textContent = "Window complete";
-        elNowTimerBar.style.width = "0%";
-      }
-    } else {
-      elNowTimerWrap.hidden = true;
-    }
-
-    // Sensory Reset 2-minute breathing timer
     if (sensoryActive) {
       const remaining = sensoryEndMs - nowMs;
       if (remaining <= 0) {
         closeSensoryOverlay();
       } else {
-        const elapsedSec = Math.floor((nowMs - sensoryStartMs) / 1000);
-        // Calm 4-4-6-2 breathing cycle (16 seconds total)
-        const phase = elapsedSec % 16;
+        const phase = Math.floor((nowMs - sensoryStartMs) / 1000) % 16;
         if (phase < 4) elSensoryCue.textContent = "Breathe in";
         else if (phase < 8) elSensoryCue.textContent = "Hold softly";
         else if (phase < 14) elSensoryCue.textContent = "Breathe out";
         else elSensoryCue.textContent = "Rest";
-
         elSensoryTime.textContent = formatCountdown(remaining);
-        const pct = Math.max(0, Math.min(100, ((nowMs - sensoryStartMs) / SENSORY_DURATION_MS) * 100));
-        elSensoryProgress.style.width = `${pct}%`;
+        elSensoryProgress.style.width = `${Math.max(0, Math.min(100, ((nowMs - sensoryStartMs) / SENSORY_DURATION_MS) * 100))}%`;
       }
     }
   }
 
-  // Undo toast for accidental Done tap (5s)
+  // Undo toast (5s)
   function hideUndoToast() {
     if (undoTimerId) {
       clearTimeout(undoTimerId);
       undoTimerId = null;
     }
-    undoPayload = null;
+    undoTaskId = null;
     elUndoToast.hidden = true;
   }
 
-  function showUndoToast(task) {
+  function showUndoToast(taskId) {
     hideUndoToast();
-    undoPayload = { task: { ...task } };
-    elUndoToastText.textContent = "Done. Next up is ready.";
+    undoTaskId = taskId;
+    elUndoToastText.textContent = "Done. Small win logged.";
     elUndoToast.hidden = false;
     undoTimerId = setTimeout(hideUndoToast, UNDO_TIMEOUT_MS);
   }
 
   // Dialog helpers
-  function openAddTaskDialog(noteText = "") {
-    if (noteText) {
-      elAddNote.textContent = noteText;
-      elAddNote.hidden = false;
-    } else {
-      elAddNote.textContent = "";
-      elAddNote.hidden = true;
-    }
-    elInputTaskTitle.value = "";
-    elInputTaskStep.value = "";
-    elInputTaskTimer.value = "";
-    selectedTaskEnergy = energyFilter === "all" ? "steady" : energyFilter;
-    updateTaskEnergyPills();
-    dialogAddTask.showModal();
-    elInputTaskTitle.focus();
+  function populateGoalSelect(selectedId) {
+    elInputTaskGoal.textContent = "";
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "No linked goal";
+    elInputTaskGoal.appendChild(noneOpt);
+    state.goals
+      .filter((g) => !g.archived || g.id === selectedId)
+      .forEach((g) => {
+        const opt = document.createElement("option");
+        opt.value = g.id;
+        opt.textContent = g.title;
+        elInputTaskGoal.appendChild(opt);
+      });
+    elInputTaskGoal.value = selectedId || "";
   }
 
   function updateTaskEnergyPills() {
@@ -1248,25 +1824,75 @@
     });
   }
 
+  function updateTaskTierPills() {
+    taskTierButtons.forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.taskTier === selectedTaskTier));
+    });
+  }
+
+  function openTaskDialog(options = {}) {
+    const { editTask = null, noteText = "", presetGoalId = null } = options;
+    editingTaskId = editTask ? editTask.id : null;
+    elDialogAddTitle.textContent = editTask ? "Edit task" : "Add task";
+
+    if (noteText) {
+      elAddNote.textContent = noteText;
+      elAddNote.hidden = false;
+    } else {
+      elAddNote.textContent = "";
+      elAddNote.hidden = true;
+    }
+
+    elInputTaskTitle.value = editTask ? editTask.title : "";
+    elInputTaskStep.value = editTask ? editTask.firstStep : "";
+    elInputTaskCue.value = editTask ? editTask.whenCue : "";
+    elInputTaskTimer.value = editTask && editTask.timerDurationMin ? String(editTask.timerDurationMin) : "";
+    selectedTaskEnergy = editTask
+      ? editTask.energy
+      : energyFilter === "all"
+      ? "steady"
+      : energyFilter;
+    selectedTaskTier = editTask ? editTask.tier : "try";
+    updateTaskEnergyPills();
+    updateTaskTierPills();
+    populateGoalSelect(editTask ? editTask.goalId : presetGoalId || (goalFilter !== "all" ? goalFilter : null));
+
+    dialogAddTask.showModal();
+    elInputTaskTitle.focus();
+  }
+
+  function updateGoalColorSwatches() {
+    goalColorButtons.forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.goalColor === selectedGoalColor));
+    });
+  }
+
+  function openGoalDialog(editGoal = null) {
+    editingGoalId = editGoal ? editGoal.id : null;
+    elDialogGoalTitle.textContent = editGoal ? "Edit goal" : "Add goal";
+    elInputGoalTitle.value = editGoal ? editGoal.title : "";
+    elInputGoalDate.value = editGoal ? editGoal.targetDate : "";
+    selectedGoalColor = editGoal ? editGoal.color : GOAL_COLORS[state.goals.length % GOAL_COLORS.length];
+    updateGoalColorSwatches();
+    dialogGoal.showModal();
+    elInputGoalTitle.focus();
+  }
+
   function updateBlockKindPills() {
     blockKindButtons.forEach((btn) => {
       btn.setAttribute("aria-pressed", String(btn.dataset.blockKind === selectedBlockKind));
     });
   }
 
-  // Sensory Reset & Web Audio brown noise (local synthesis, zero files)
+  // Sensory Reset & Web Audio brown noise
   function startBrownNoise() {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) {
       elBtnBrownNoise.textContent = "Brown Noise: Unavailable";
       return;
     }
-    if (!audioCtx) {
-      audioCtx = new AudioCtx();
-    }
-    if (audioCtx.state === "suspended") {
-      audioCtx.resume().catch(() => {});
-    }
+    if (!audioCtx) audioCtx = new AudioCtx();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
 
     const bufferSize = audioCtx.sampleRate * 3;
     const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
@@ -1340,7 +1966,7 @@
     elBtnSensoryOpen.focus();
   }
 
-  // Sync validation & Google Apps Script GET/POST bridge
+  // Sync helpers (Google Apps Script + iOS Safari GET fallback)
   function validateSyncUrl(urlStr) {
     if (!urlStr) return { ok: false, message: "Enter your Web App URL first." };
     try {
@@ -1361,9 +1987,7 @@
   function persistSyncInputs() {
     syncConfig.url = elSyncUrl.value.trim();
     syncConfig.secret = elSyncSecret.value.trim();
-    if (elSyncGuardianSecret) {
-      syncConfig.guardianSecret = elSyncGuardianSecret.value.trim();
-    }
+    syncConfig.guardianSecret = elSyncGuardianSecret.value.trim();
     saveSyncConfig();
   }
 
@@ -1420,7 +2044,7 @@
     try {
       history.replaceState(null, "", location.pathname + location.search);
     } catch {
-      // Ignore history restriction edge cases.
+      // Ignore history edge cases.
     }
   }
 
@@ -1430,7 +2054,7 @@
         await navigator.clipboard.writeText(text);
         return true;
       } catch {
-        // Fall through to execCommand fallback.
+        // Fallback below.
       }
     }
     const ta = document.createElement("textarea");
@@ -1479,13 +2103,9 @@
   }
 
   async function parseSaveResponse(response, label) {
-    if (!response.ok) {
-      throw new Error(`${label} returned status ${response.status}`);
-    }
+    if (!response.ok) throw new Error(`${label} returned status ${response.status}`);
     const rawText = await response.text();
-    if (!rawText.trim()) {
-      return { ok: true };
-    }
+    if (!rawText.trim()) return { ok: true };
     let data;
     try {
       data = JSON.parse(rawText);
@@ -1493,7 +2113,9 @@
       throw new Error(`${label} response wasn't valid JSON.`);
     }
     if (data && data.ok === false) {
-      throw new Error(typeof data.error === "string" && data.error ? data.error : `${label} rejected.`);
+      throw new Error(
+        typeof data.error === "string" && data.error ? data.error : `${label} rejected.`
+      );
     }
     return data && typeof data === "object" ? data : { ok: true };
   }
@@ -1509,15 +2131,10 @@
       redirect: "follow",
       credentials: "omit"
     });
-
-    if (!getRes.ok) {
-      throw new Error(`Pull returned status ${getRes.status}`);
-    }
+    if (!getRes.ok) throw new Error(`Pull returned status ${getRes.status}`);
 
     const rawText = await getRes.text();
-    if (!rawText.trim()) {
-      return { role: null, state: null, messages: [], doneCount: null };
-    }
+    if (!rawText.trim()) return { role: null, state: null, messages: [], doneCount: null };
 
     let remoteJson;
     try {
@@ -1527,43 +2144,31 @@
     }
 
     const role =
-      remoteJson && typeof remoteJson === "object" && remoteJson.role === "guardian"
+      remoteJson && remoteJson.role === "guardian"
         ? "guardian"
-        : remoteJson && typeof remoteJson === "object" && remoteJson.role === "owner"
+        : remoteJson && remoteJson.role === "owner"
         ? "owner"
         : null;
 
     const messages =
-      remoteJson && typeof remoteJson === "object" && Array.isArray(remoteJson.messages)
+      remoteJson && Array.isArray(remoteJson.messages)
         ? normalizeMessages(remoteJson.messages)
         : [];
 
     const doneCount =
-      remoteJson && typeof remoteJson === "object" && typeof remoteJson.doneCount === "number"
+      remoteJson && typeof remoteJson.doneCount === "number"
         ? remoteJson.doneCount
-        : remoteJson &&
-          remoteJson.state &&
-          remoteJson.state.body &&
-          typeof remoteJson.state.body.doneCount === "number"
-        ? remoteJson.state.body.doneCount
         : null;
 
-    return {
-      role,
-      state: extractRemoteState(remoteJson),
-      messages,
-      doneCount
-    };
+    return { role, state: extractRemoteState(remoteJson), messages, doneCount };
   }
 
   async function fetchRemoteState(url, secret) {
-    const payload = await fetchRemotePayload(url, secret);
-    return payload.state;
+    return (await fetchRemotePayload(url, secret)).state;
   }
 
   async function sendBridgeAction(url, secret, actionPayload) {
-    const bodyObj = { secret, ...actionPayload };
-    const bodyStr = JSON.stringify(bodyObj);
+    const bodyStr = JSON.stringify({ secret, ...actionPayload });
 
     try {
       const response = await fetchWithSafariRetry(url, {
@@ -1576,9 +2181,7 @@
       });
       return await parseSaveResponse(response, actionPayload.action || "Action");
     } catch (postErr) {
-      if (!isNetworkError(postErr)) {
-        throw postErr;
-      }
+      if (!isNetworkError(postErr)) throw postErr;
 
       const sep = url.includes("?") ? "&" : "?";
       const params = new URLSearchParams();
@@ -1611,6 +2214,69 @@
     }
   }
 
+  async function pushStateToRemote(url, secret, payloadState) {
+    const bodyStr = JSON.stringify({ secret, state: payloadState });
+
+    try {
+      const response = await fetchWithSafariRetry(url, {
+        method: "POST",
+        mode: "cors",
+        cache: "no-store",
+        redirect: "follow",
+        credentials: "omit",
+        body: bodyStr
+      });
+      return await parseSaveResponse(response, "Push");
+    } catch (postErr) {
+      if (!isNetworkError(postErr)) throw postErr;
+
+      const sep = url.includes("?") ? "&" : "?";
+      const saveGetUrl = `${url}${sep}action=save&secret=${encodeURIComponent(secret)}&payload=${encodeURIComponent(JSON.stringify(payloadState))}`;
+
+      if (saveGetUrl.length < 6000) {
+        const getSaveRes = await fetchWithSafariRetry(saveGetUrl, {
+          method: "GET",
+          mode: "cors",
+          cache: "no-store",
+          redirect: "follow",
+          credentials: "omit"
+        });
+        return await parseSaveResponse(getSaveRes, "GET save");
+      }
+
+      await fetch(url, {
+        method: "POST",
+        mode: "no-cors",
+        credentials: "omit",
+        body: bodyStr
+      });
+
+      const verifiedState = await fetchRemoteState(url, secret);
+      const localMs = Date.parse(payloadState.updatedAt);
+      const serverMs = verifiedState ? Date.parse(verifiedState.updatedAt) : NaN;
+
+      if (verifiedState && Number.isFinite(serverMs) && serverMs >= localMs) {
+        if (serverMs > localMs) return { ok: true, conflict: true, serverState: verifiedState };
+        return { ok: true, serverState: verifiedState };
+      }
+      throw new Error("no-cors save could not be verified.");
+    }
+  }
+
+  function applySaveResult(result, defaultStatus) {
+    if (result && result.conflict && result.serverState && isValidStateObject(result.serverState)) {
+      state = normalizeState(result.serverState);
+      applyDailyRollover(state);
+      saveStateRaw(state);
+      renderAll();
+      syncConfig.lastSyncedAt = new Date().toISOString();
+      syncConfig.lastStatus = "Pulled newer remote state";
+      return;
+    }
+    syncConfig.lastSyncedAt = new Date().toISOString();
+    syncConfig.lastStatus = defaultStatus;
+  }
+
   async function dismissBridgeMessage(msgId) {
     if (!msgId) return;
     const prev = bridgeMessages;
@@ -1620,7 +2286,6 @@
 
     const check = validateSyncUrl(syncConfig.url.trim());
     if (!check.ok || !syncConfig.secret.trim()) return;
-
     try {
       await sendBridgeAction(check.url, syncConfig.secret.trim(), {
         action: "closeMsg",
@@ -1641,12 +2306,10 @@
       elGuardianStatus.textContent = "Monitor link is missing URL or key.";
       return;
     }
-
     if (!silent) {
       elBtnGuardianRefresh.disabled = true;
       elGuardianStatus.textContent = "Refreshing…";
     }
-
     try {
       const payload = await fetchRemotePayload(check.url, cleanSecret);
       monitorState = payload.state ? normalizeState(payload.state) : createEmptyState();
@@ -1659,81 +2322,8 @@
       const detail = err && err.message ? String(err.message).trim().slice(0, 120) : "Unknown error";
       elGuardianStatus.textContent = `Couldn't refresh snapshot. (${detail})`;
     } finally {
-      if (!silent) {
-        elBtnGuardianRefresh.disabled = false;
-      }
+      if (!silent) elBtnGuardianRefresh.disabled = false;
     }
-  }
-
-  async function pushStateToRemote(url, secret, payloadState) {
-    const bodyStr = JSON.stringify({ secret, state: payloadState });
-
-    // Primary write method: standard CORS POST (no custom headers)
-    try {
-      const response = await fetchWithSafariRetry(url, {
-        method: "POST",
-        mode: "cors",
-        cache: "no-store",
-        redirect: "follow",
-        credentials: "omit",
-        body: bodyStr
-      });
-      return await parseSaveResponse(response, "Push");
-    } catch (postErr) {
-      if (!isNetworkError(postErr)) {
-        throw postErr;
-      }
-
-      // Fallback 1: GET save when URL fits under 6000 characters
-      const sep = url.includes("?") ? "&" : "?";
-      const saveGetUrl = `${url}${sep}action=save&secret=${encodeURIComponent(secret)}&payload=${encodeURIComponent(JSON.stringify(payloadState))}`;
-
-      if (saveGetUrl.length < 6000) {
-        const getSaveRes = await fetchWithSafariRetry(saveGetUrl, {
-          method: "GET",
-          mode: "cors",
-          cache: "no-store",
-          redirect: "follow",
-          credentials: "omit"
-        });
-        return await parseSaveResponse(getSaveRes, "GET save");
-      }
-
-      // Fallback 2: opaque no-cors POST followed by GET verification read
-      await fetch(url, {
-        method: "POST",
-        mode: "no-cors",
-        credentials: "omit",
-        body: bodyStr
-      });
-
-      const verifiedState = await fetchRemoteState(url, secret);
-      const localMs = Date.parse(payloadState.updatedAt);
-      const serverMs = verifiedState ? Date.parse(verifiedState.updatedAt) : NaN;
-
-      if (verifiedState && Number.isFinite(serverMs) && serverMs >= localMs) {
-        if (serverMs > localMs) {
-          return { ok: true, conflict: true, serverState: verifiedState };
-        }
-        return { ok: true, serverState: verifiedState };
-      }
-
-      throw new Error("no-cors save could not be verified.");
-    }
-  }
-
-  function applySaveResult(result, defaultStatus) {
-    if (result && result.conflict && result.serverState && isValidStateObject(result.serverState)) {
-      state = normalizeState(result.serverState);
-      applyDailyRollover(state);
-      saveStateRaw(state);
-      renderAll();
-      syncConfig.lastSyncedAt = new Date().toISOString();
-      syncConfig.lastStatus = "Pulled newer remote state";
-      return;
-    }
-    syncConfig.lastSyncedAt = new Date().toISOString();
-    syncConfig.lastStatus = defaultStatus;
   }
 
   async function handleSyncNow(options = {}) {
@@ -1742,10 +2332,8 @@
       await fetchMonitorSnapshot({ silent });
       return;
     }
+    if (!silent) persistSyncInputs();
 
-    if (!silent) {
-      persistSyncInputs();
-    }
     const cleanUrl = syncConfig.url.trim();
     const cleanSecret = syncConfig.secret.trim();
     const check = validateSyncUrl(cleanUrl);
@@ -1775,7 +2363,6 @@
       const payload = await fetchRemotePayload(check.url, cleanSecret);
       bridgeMessages = payload.messages;
 
-      // Switch seamlessly into Guardian Monitor Mode if the bridge reports role === "guardian".
       if (payload.role === "guardian") {
         syncConfig.role = "guardian";
         monitorState = payload.state ? normalizeState(payload.state) : createEmptyState();
@@ -1788,7 +2375,6 @@
       }
 
       const candidate = payload.state;
-
       if (candidate) {
         const remoteMs = Date.parse(candidate.updatedAt);
         const localMs = Date.parse(state.updatedAt);
@@ -1823,9 +2409,7 @@
       isSyncing = false;
       saveSyncConfig();
       elSyncStatus.textContent = formatSyncStatus();
-      if (!silent) {
-        elBtnSyncNow.disabled = false;
-      }
+      if (!silent) elBtnSyncNow.disabled = false;
       if (pendingAutoSync) {
         pendingAutoSync = false;
         scheduleAutoSync();
@@ -1833,17 +2417,17 @@
     }
   }
 
-  // Export / Import JSON backup (strictly { updatedAt, tasks, blocks, body })
+  // Export / Import JSON backup (keeps goals & dailyWins, zero secrets)
   function exportBackup() {
     const cleanPayload = {
       updatedAt: state.updatedAt,
-      tasks: state.tasks.map(({ timerDurationMin, ...rest }) => rest),
+      tasks: state.tasks,
       blocks: state.blocks,
-      body: state.body
+      body: state.body,
+      goals: state.goals,
+      dailyWins: state.dailyWins
     };
-    const blob = new Blob([JSON.stringify(cleanPayload, null, 2)], {
-      type: "application/json"
-    });
+    const blob = new Blob([JSON.stringify(cleanPayload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -1867,8 +2451,7 @@
         }
         state = normalizeState(parsed);
         applyDailyRollover(state);
-        state.updatedAt = new Date().toISOString();
-        saveStateRaw(state);
+        touchAndSave();
         renderAll();
         elBackupStatus.textContent = "Backup imported.";
       } catch {
@@ -1885,6 +2468,82 @@
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
+  elBtnDesktopSettings.addEventListener("click", () => {
+    desktopSettingsOpen = !desktopSettingsOpen;
+    syncDesktopSettingsVisibility();
+  });
+
+  if (window.matchMedia) {
+    const mq = window.matchMedia("(min-width: 960px)");
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", syncDesktopSettingsVisibility);
+    }
+  }
+
+  // Inline breadcrumb bar on Active Thread switch
+  elInlineCrumbForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (inlineCrumbTaskId) {
+      const prev = state.tasks.find((t) => t.id === inlineCrumbTaskId);
+      if (prev) {
+        prev.breadcrumb = elInlineCrumbInput.value.trim();
+        touchAndSave();
+      }
+    }
+    inlineCrumbTaskId = null;
+    elInlineCrumbForm.hidden = true;
+    renderNowTab();
+  });
+
+  elInlineCrumbSkip.addEventListener("click", () => {
+    inlineCrumbTaskId = null;
+    elInlineCrumbForm.hidden = true;
+    renderNowTab();
+  });
+
+  elInlineCrumbInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      inlineCrumbTaskId = null;
+      elInlineCrumbForm.hidden = true;
+      renderNowTab();
+    }
+  });
+
+  // Park a Thought bar (never interrupts active timer!)
+  elParkTierToggle.addEventListener("click", () => {
+    parkTier = parkTier === "better" ? "try" : "better";
+    elParkTierToggle.dataset.parkTier = parkTier;
+    elParkTierToggle.textContent = parkTier === "better" ? "Better" : "Try";
+  });
+
+  elParkForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const title = elParkInput.value.trim();
+    if (!title) return;
+    state.tasks.push({
+      id: makeId("t"),
+      title,
+      firstStep: "",
+      breadcrumb: "",
+      energy: "steady",
+      status: "active",
+      started: false,
+      timerEndAt: null,
+      timerDurationMin: null,
+      order: getNextOrder(),
+      tier: parkTier,
+      goalId: null,
+      whenCue: "",
+      pinned: false,
+      completedAt: null
+    });
+    elParkInput.value = "";
+    touchAndSave();
+    showNowNotice(`Parked in ${TIER_LABELS[parkTier]}.`);
+    renderNowTab();
+  });
+
+  // Filters
   filterButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
       energyFilter = btn.dataset.energy;
@@ -1899,6 +2558,20 @@
     });
   });
 
+  taskTierButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedTaskTier = btn.dataset.taskTier;
+      updateTaskTierPills();
+    });
+  });
+
+  goalColorButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedGoalColor = btn.dataset.goalColor;
+      updateGoalColorSwatches();
+    });
+  });
+
   blockKindButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
       selectedBlockKind = btn.dataset.blockKind;
@@ -1906,7 +2579,6 @@
     });
   });
 
-  // Close buttons on dialogs
   document.querySelectorAll("[data-close-dialog]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = $(btn.dataset.closeDialog);
@@ -1914,74 +2586,13 @@
     });
   });
 
-  // Primary button: Add a task / Start / Done
-  elBtnPrimary.addEventListener("click", () => {
-    const nowTask = getActiveFilteredTasks()[0] || null;
-    if (!nowTask) {
-      openAddTaskDialog();
-      return;
-    }
-    if (!nowTask.started) {
-      nowTask.started = true;
-      if (nowTask.timerDurationMin && !nowTask.timerEndAt) {
-        nowTask.timerEndAt = new Date(Date.now() + nowTask.timerDurationMin * 60000).toISOString();
-      }
-      touchAndSave();
-      renderNowTab();
-      return;
-    }
-
-    // Done: remove from tasks and offer calm 5-second Undo toast
-    const snapshot = { ...nowTask };
-    state.tasks = state.tasks.filter((t) => t.id !== nowTask.id);
-    touchAndSave();
-    showUndoToast(snapshot);
-    renderNowTab();
-  });
-
+  // Undo toast
   elBtnUndoDone.addEventListener("click", () => {
-    if (!undoPayload) return;
-    state.tasks.push(undoPayload.task);
-    hideUndoToast();
-    touchAndSave();
-    renderNowTab();
+    if (undoTaskId) undoCompletedTask(undoTaskId);
   });
 
-  // Pause dialog
-  elBtnPause.addEventListener("click", () => {
-    const nowTask = getActiveFilteredTasks()[0] || null;
-    if (!nowTask) return;
-    elInputBreadcrumb.value = nowTask.breadcrumb || "";
-    dialogPause.showModal();
-    elInputBreadcrumb.focus();
-  });
-
-  formPause.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const nowTask = getActiveFilteredTasks()[0] || null;
-    if (nowTask) {
-      nowTask.breadcrumb = elInputBreadcrumb.value.trim();
-      nowTask.started = false;
-      nowTask.timerEndAt = null;
-      touchAndSave();
-      renderNowTab();
-    }
-    dialogPause.close();
-  });
-
-  // Drifted 5-minute gentle reset
-  elBtnDrifted.addEventListener("click", () => {
-    driftEndMs = Date.now() + DRIFT_DURATION_MS;
-    updateTimers();
-  });
-
-  elDriftDismiss.addEventListener("click", () => {
-    driftEndMs = 0;
-    updateTimers();
-  });
-
-  // Add Task dialog
-  elBtnAdd.addEventListener("click", () => openAddTaskDialog());
+  // Add / Edit Task dialog
+  elBtnAdd.addEventListener("click", () => openTaskDialog());
 
   formAddTask.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1993,45 +2604,149 @@
       parsedTimer && Number.isFinite(parsedTimer) && parsedTimer > 0
         ? Math.min(180, Math.round(parsedTimer))
         : null;
+    const goalId = elInputTaskGoal.value || null;
 
-    state.tasks.push({
-      id: makeId("t"),
-      title,
-      firstStep: elInputTaskStep.value.trim(),
-      breadcrumb: "",
-      energy: selectedTaskEnergy,
-      status: "active",
-      started: false,
-      timerEndAt: null,
-      timerDurationMin,
-      order: getNextOrder()
-    });
+    if (editingTaskId) {
+      const target = state.tasks.find((t) => t.id === editingTaskId);
+      if (target) {
+        target.title = title;
+        target.firstStep = elInputTaskStep.value.trim();
+        target.whenCue = elInputTaskCue.value.trim();
+        target.energy = selectedTaskEnergy;
+        target.tier = selectedTaskTier;
+        target.goalId = goalId;
+        target.timerDurationMin = timerDurationMin;
+      }
+    } else {
+      state.tasks.push({
+        id: makeId("t"),
+        title,
+        firstStep: elInputTaskStep.value.trim(),
+        breadcrumb: "",
+        energy: selectedTaskEnergy,
+        status: "active",
+        started: false,
+        timerEndAt: null,
+        timerDurationMin,
+        order: getNextOrder(),
+        tier: selectedTaskTier,
+        goalId,
+        whenCue: elInputTaskCue.value.trim(),
+        pinned: false,
+        completedAt: null
+      });
+    }
+    editingTaskId = null;
     touchAndSave();
     dialogAddTask.close();
+    renderSummaryBar();
     renderNowTab();
+    renderGoalsAndDoneTab();
   });
 
-  // Fresh Start: quietly move all active tasks into collapsed Later drawer
+  // Pause dialog
+  formPause.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const target = state.tasks.find((t) => t.id === pauseDialogTaskId);
+    if (target) {
+      target.breadcrumb = elInputBreadcrumb.value.trim();
+      target.started = false;
+      target.timerEndAt = null;
+      touchAndSave();
+      renderNowTab();
+    }
+    pauseDialogTaskId = null;
+    dialogPause.close();
+  });
+
+  // Drifted 5-min reset
+  elBtnDrifted.addEventListener("click", () => {
+    driftEndMs = Date.now() + DRIFT_DURATION_MS;
+    updateTimers();
+  });
+
+  elDriftDismiss.addEventListener("click", () => {
+    driftEndMs = 0;
+    updateTimers();
+  });
+
+  // Fresh Start
   elBtnFresh.addEventListener("click", () => {
     let moved = false;
     state.tasks.forEach((task) => {
       if (task.status === "active") {
         task.status = "later";
         task.started = false;
+        task.pinned = false;
         task.timerEndAt = null;
         moved = true;
       }
     });
+    focusedTaskId = null;
+    inlineCrumbTaskId = null;
     elLaterDrawer.open = false;
-    if (moved) {
-      touchAndSave();
-    }
+    if (moved) touchAndSave();
+    renderSummaryBar();
     renderNowTab();
-    openAddTaskDialog(
-      moved
+    openTaskDialog({
+      noteText: moved
         ? "Moved pending items quietly to Later. Pick one task for now."
         : "Pick one small task for now."
-    );
+    });
+  });
+
+  // Goal dialog
+  $("btn-open-goal-dialog").addEventListener("click", () => openGoalDialog());
+
+  formGoal.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const title = elInputGoalTitle.value.trim();
+    if (!title) return;
+    const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(elInputGoalDate.value)
+      ? elInputGoalDate.value
+      : "";
+
+    if (editingGoalId) {
+      const target = state.goals.find((g) => g.id === editingGoalId);
+      if (target) {
+        target.title = title;
+        target.targetDate = targetDate;
+        target.color = selectedGoalColor;
+      }
+    } else {
+      state.goals.push({
+        id: makeId("g"),
+        title,
+        color: selectedGoalColor,
+        targetDate,
+        archived: false
+      });
+    }
+    editingGoalId = null;
+    touchAndSave();
+    dialogGoal.close();
+    renderNowTab();
+    renderGoalsAndDoneTab();
+  });
+
+  // Wrap Up Day (record counts in dailyWins, clear done items, keep unfinished)
+  elBtnWrapUp.addEventListener("click", () => {
+    const counts = recordWinCounts();
+    const cleared = state.tasks.filter((t) => t.status === "done").length;
+    state.dailyWins[counts.today] = {
+      mustDone: counts.mustDone,
+      totalDone: counts.totalDone
+    };
+    state.tasks = state.tasks.filter((t) => t.status !== "done");
+    touchAndSave();
+    elWrapUpStatus.hidden = false;
+    elWrapUpStatus.textContent =
+      cleared > 0
+        ? `Day wrapped. Saved ${counts.totalDone} win${counts.totalDone === 1 ? "" : "s"} (${counts.mustDone} MUST) and kept unfinished tasks ready.`
+        : "Day wrapped. Unfinished tasks are ready for tomorrow.";
+    renderSummaryBar();
+    renderGoalsAndDoneTab();
+    renderNowTab();
   });
 
   // DAY + BODY events
@@ -2051,14 +2766,7 @@
     if (!title) return;
     const start = /^\d{2}:\d{2}$/.test(elInputBlockStart.value) ? elInputBlockStart.value : "09:00";
     const durationMin = Math.min(480, Math.max(5, Math.round(Number(elInputBlockDuration.value) || 30)));
-    state.blocks.push({
-      id: makeId("b"),
-      title,
-      start,
-      durationMin,
-      kind: selectedBlockKind,
-      done: false
-    });
+    state.blocks.push({ id: makeId("b"), title, start, durationMin, kind: selectedBlockKind, done: false });
     touchAndSave();
     dialogAddBlock.close();
     renderBodyTab();
@@ -2088,12 +2796,7 @@
     const name = elInputMedName.value.trim();
     if (!name) return;
     const cooldownMin = Math.min(1440, Math.max(15, Math.round(Number(elInputMedCooldown.value) || 240)));
-    state.body.meds.push({
-      id: makeId("m"),
-      name,
-      cooldownMin,
-      takenAt: null
-    });
+    state.body.meds.push({ id: makeId("m"), name, cooldownMin, takenAt: null });
     touchAndSave();
     dialogAddMed.close();
     renderBodyTab();
@@ -2109,7 +2812,7 @@
     });
   });
 
-  // Ask Guardian for Help (Owner NOW tab)
+  // Ask Guardian for Help
   elBtnAskHelp.addEventListener("click", async () => {
     const cleanUrl = syncConfig.url.trim();
     const cleanSecret = syncConfig.secret.trim();
@@ -2120,18 +2823,14 @@
       return;
     }
 
-    const nowTask = getActiveFilteredTasks()[0] || null;
-    const text = nowTask ? nowTask.title : "Need a quick check-in";
+    const active = getCurrentRunningOrFocusedTask();
+    const text = active ? active.title : "Need a quick check-in";
     elBtnAskHelp.disabled = true;
     elHelpStatus.hidden = false;
     elHelpStatus.textContent = "Sending help request…";
 
     try {
-      await sendBridgeAction(check.url, cleanSecret, {
-        action: "msg",
-        kind: "help",
-        text
-      });
+      await sendBridgeAction(check.url, cleanSecret, { action: "msg", kind: "help", text });
       elHelpStatus.textContent = "Asked Guardian for help.";
     } catch (err) {
       const detail = err && err.message ? String(err.message).trim().slice(0, 120) : "Unknown error";
@@ -2178,14 +2877,16 @@
     elSyncStatus.textContent = "Saved on this device.";
   });
 
-  elBtnSyncNow.addEventListener("click", () => {
-    handleSyncNow({ silent: false });
+  elBtnSyncNow.addEventListener("click", () => handleSyncNow({ silent: false }));
+  elBtnExportJson.addEventListener("click", exportBackup);
+  elBtnImportJson.addEventListener("click", () => elImportInput.click());
+  elImportInput.addEventListener("change", (event) => {
+    const file = event.target.files && event.target.files[0];
+    importBackup(file);
   });
 
   // Guardian Monitor events
-  elBtnGuardianRefresh.addEventListener("click", () => {
-    fetchMonitorSnapshot({ silent: false });
-  });
+  elBtnGuardianRefresh.addEventListener("click", () => fetchMonitorSnapshot({ silent: false }));
 
   elBtnGuardianLeave.addEventListener("click", () => {
     stopGuardianPolling();
@@ -2237,13 +2938,6 @@
     }
   });
 
-  elBtnExportJson.addEventListener("click", exportBackup);
-  elBtnImportJson.addEventListener("click", () => elImportInput.click());
-  elImportInput.addEventListener("change", (event) => {
-    const file = event.target.files && event.target.files[0];
-    importBackup(file);
-  });
-
   // Sensory Reset events
   elBtnSensoryOpen.addEventListener("click", openSensoryOverlay);
   elBtnSensoryClose.addEventListener("click", closeSensoryOverlay);
@@ -2253,12 +2947,10 @@
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && sensoryActive) {
-      closeSensoryOverlay();
-    }
+    if (event.key === "Escape" && sensoryActive) closeSensoryOverlay();
   });
 
-  // Check local midnight rollover & sync/poll when tab visibility changes
+  // Visibility handling
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       if (isGuardianMode()) {
@@ -2266,19 +2958,15 @@
         startGuardianPolling();
         return;
       }
-      if (applyDailyRollover(state)) {
-        saveStateRaw(state);
-      }
+      if (applyDailyRollover(state)) saveStateRaw(state);
       renderAll();
-      if (syncConfig.url.trim() && syncConfig.secret.trim()) {
-        handleSyncNow({ silent: true });
-      }
+      if (syncConfig.url.trim() && syncConfig.secret.trim()) handleSyncNow({ silent: true });
     } else {
       stopGuardianPolling();
     }
   });
 
-  // Periodic UI tick (timers + midnight check + med cooldown unlock check + relative time)
+  // 1s tick: direct-DOM timer text updates only; checks midnight + med unlock signature
   let lastMedLockSig = "";
   function getMedLockSignature() {
     const nowMs = Date.now();
@@ -2309,7 +2997,7 @@
     const nextSig = getMedLockSignature();
     if (nextSig !== lastMedLockSig) {
       lastMedLockSig = nextSig;
-      if (activeTab === "body") {
+      if (activeTab === "body" || (window.matchMedia && window.matchMedia("(min-width: 960px)").matches)) {
         renderBodyTab();
       }
     }
@@ -2323,20 +3011,14 @@
       location.hostname === "127.0.0.1";
     if (okOrigin) {
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {
-          // App stays fully usable offline via localStorage even if SW registration fails.
-        });
+        navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
       });
     }
   }
 
-  // Check #watch? invite hash before initial render
+  // Startup
   applyStartupHash();
-
-  // Initial render
   renderAll();
-
-  // Initial background sync (Owner) or immediate fetch + 20s poll (Guardian)
   if (isGuardianMode()) {
     fetchMonitorSnapshot({ silent: false });
     startGuardianPolling();
