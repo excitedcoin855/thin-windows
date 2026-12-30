@@ -20,20 +20,32 @@
       <header id="owner-header" class="app-header">
         <div class="header-left">
           <span class="app-brand">Thin Windows</span>
-          <span id="header-date" class="header-date"></span>
+          <span id="header-sync-dot" class="sync-dot" title="Sync status"></span>
         </div>
 
-        <!-- Desktop top nav -->
+        <!-- Desktop top nav (5 balanced tabs) -->
         <nav class="desktop-nav" aria-label="Desktop navigation">
+          <button type="button" class="dnav-btn" data-tab="day" aria-selected="false">DAY</button>
           <button type="button" class="dnav-btn" data-tab="now" aria-selected="true">NOW</button>
-          <button type="button" class="dnav-btn" data-tab="plan" aria-selected="false">PLAN</button>
-          <button type="button" class="dnav-btn" data-tab="body" aria-selected="false">DAY + BODY</button>
+          <button type="button" class="dnav-btn" data-tab="cal" aria-selected="false">CAL</button>
+          <button type="button" class="dnav-btn" data-tab="hub" aria-selected="false">HUB</button>
           <button type="button" class="dnav-btn" data-tab="settings" aria-selected="false">SETTINGS</button>
         </nav>
       </header>
 
-      <!-- Slim Top Progress Bar -->
-      <div id="summary-bar" class="summary-bar" aria-label="Today's progress">
+      <!-- Persistent Active Date Ribbon -->
+      <div id="date-ribbon" class="date-ribbon" aria-label="Active day selector">
+        <button type="button" id="btn-date-prev" class="ribbon-arrow" aria-label="Previous day">◀</button>
+        <button type="button" id="btn-date-label" class="ribbon-center" aria-label="Open calendar">
+          <span id="ribbon-date-text" class="ribbon-date-text">Today</span>
+          <span id="ribbon-today-tag" class="ribbon-today-tag">(Today)</span>
+        </button>
+        <button type="button" id="btn-date-next" class="ribbon-arrow" aria-label="Next day">▶</button>
+        <button type="button" id="btn-back-today" class="btn btn-quiet btn-compact ribbon-back-btn" hidden>Back to Today</button>
+      </div>
+
+      <!-- Slim Summary Progress Strip -->
+      <div id="summary-bar" class="summary-bar" aria-label="Selected day progress">
         <div class="summary-must">
           <span id="summary-must-label" class="summary-label">MUST 0/0</span>
           <div class="progress-track summary-track" aria-hidden="true">
@@ -47,13 +59,57 @@
       </div>
 
       <main id="owner-main" class="app-main">
-        <!-- TAB 1: NOW -->
+        <!-- TAB 1: DAY (Modular 24-Hour Table for selectedDate) -->
+        <section id="tab-day" class="tab-panel" role="tabpanel" aria-labelledby="nav-day" hidden>
+          <div class="day-desktop-grid">
+            <div class="col-stack">
+              <div class="day-toolbar card">
+                <div class="day-toolbar-row">
+                  <button type="button" id="btn-toggle-quiet" class="chip-btn" aria-pressed="true">Quiet 00–06</button>
+                  <button type="button" id="btn-toggle-split" class="chip-btn" aria-pressed="false">60m</button>
+                  <button type="button" id="btn-shift-rest" class="chip-btn">+30m Shift Rest</button>
+                  <button type="button" id="btn-day-apply-tpl" class="chip-btn">Apply Day Tpl</button>
+                  <button type="button" id="btn-day-add-block" class="btn btn-primary btn-compact day-add-btn">+ Block</button>
+                </div>
+              </div>
+
+              <div class="day-grid-wrap card" id="day-grid-wrap">
+                <div id="day-now-beam" class="day-now-beam" hidden aria-hidden="true">
+                  <span class="day-now-dot"></span>
+                  <span class="day-now-line"></span>
+                </div>
+                <div id="day-timeline-grid" class="day-timeline-grid"></div>
+              </div>
+            </div>
+
+            <!-- Side helper on desktop: Pinned Refs + Selected Day Quick Info -->
+            <aside class="col-stack day-side-col">
+              <div class="card">
+                <div class="section-head">
+                  <h2 class="section-title">Day Note</h2>
+                  <button type="button" id="btn-save-day-as-tpl" class="btn btn-quiet btn-compact">Save Day Tpl</button>
+                </div>
+                <input id="day-quick-note" class="input input-slim" type="text" maxlength="240" placeholder="Intent or anchor for this day..." autocomplete="off" />
+              </div>
+
+              <div class="card" id="day-pinned-refs-card">
+                <div class="section-head">
+                  <h2 class="section-title">Pinned References</h2>
+                  <span id="day-pinned-refs-count" class="muted-value">0</span>
+                </div>
+                <div id="day-pinned-refs-list" class="stack-list"></div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- TAB 2: NOW (Calm Focus & 3-Slot Multitask Switcher for selectedDate) -->
         <section id="tab-now" class="tab-panel" role="tabpanel" aria-labelledby="nav-now">
           <div id="guardian-messages-banner" class="guardian-messages-banner" hidden aria-live="polite"></div>
 
           <div class="desktop-two-col">
             <div class="col-stack">
-              <!-- Active Threads Dock (max 3 pinned) -->
+              <!-- Active Threads Dock (max 3 pinned from selectedDate) -->
               <div class="card dock-card" aria-label="Active Threads dock">
                 <div class="card-top">
                   <span class="eyebrow">Active Threads</span>
@@ -61,35 +117,27 @@
                 </div>
                 <div id="active-dock-list" class="dock-list"></div>
 
-                <!-- Fast 1-line inline resume breadcrumb -->
                 <form id="inline-crumb-form" class="inline-crumb-bar" hidden autocomplete="off">
-                  <input
-                    id="inline-crumb-input"
-                    class="input input-slim"
-                    type="text"
-                    maxlength="200"
-                    placeholder="Left off at..."
-                    autocomplete="off"
-                  />
+                  <input id="inline-crumb-input" class="input input-slim" type="text" maxlength="200" placeholder="Left off at..." autocomplete="off" />
                   <button type="submit" class="btn btn-secondary btn-compact">Save</button>
                   <button type="button" id="inline-crumb-skip" class="btn btn-quiet btn-compact">Skip</button>
                 </form>
               </div>
 
-              <!-- Slim Park a Thought bar -->
+              <!-- Park a Thought bar -->
               <form id="park-thought-form" class="park-bar" autocomplete="off">
-                <input
-                  id="park-thought-input"
-                  class="input input-slim"
-                  type="text"
-                  maxlength="160"
-                  placeholder="Park a thought..."
-                  aria-label="Park a thought"
-                  autocomplete="off"
-                />
+                <input id="park-thought-input" class="input input-slim" type="text" maxlength="160" placeholder="Park a thought..." aria-label="Park a thought" autocomplete="off" />
                 <button type="button" id="park-tier-toggle" class="btn btn-quiet btn-compact park-tier-btn" data-park-tier="better">Better</button>
                 <button type="submit" class="btn btn-secondary btn-compact">Park</button>
               </form>
+
+              <!-- Pinned Reference Strip (media or mini-table pinned to focus) -->
+              <div id="now-pinned-ref-strip" class="card pinned-ref-strip" hidden>
+                <div class="card-top">
+                  <span class="eyebrow eyebrow-muted">Pinned Reference</span>
+                </div>
+                <div id="now-pinned-ref-content" class="pinned-ref-content"></div>
+              </div>
 
               <!-- Drifted 5-min Gentle Reset Banner -->
               <div id="drift-banner" class="drift-banner" hidden aria-live="polite">
@@ -106,7 +154,6 @@
                 <button type="button" id="drift-dismiss" class="btn btn-quiet btn-compact">I'm back</button>
               </div>
 
-              <!-- Quick Action Strip -->
               <div class="quick-actions-row">
                 <button type="button" id="btn-add" class="btn btn-primary btn-compact">+ Add task</button>
                 <button type="button" id="btn-drifted" class="btn btn-secondary btn-compact">Drifted</button>
@@ -130,18 +177,16 @@
             </div>
 
             <div class="col-stack">
-              <!-- Energy & Goal Filter Chips -->
               <div class="filter-bar">
                 <div class="energy-pills" role="group" aria-label="Energy filter">
                   <button type="button" class="pill-btn" data-energy="all" aria-pressed="true">All</button>
                   <button type="button" class="pill-btn" data-energy="low" aria-pressed="false">Low</button>
                   <button type="button" class="pill-btn" data-energy="steady" aria-pressed="false">Steady</button>
-                  <button type="button" class="pill-btn" data-energy="deep" aria-pressed="false">Deep</button>
+                  <button type="button" class="pill-btn" data-energy="high" aria-pressed="false">High</button>
                 </div>
                 <div id="goal-filter-row" class="goal-filter-row" role="group" aria-label="Goal filter" hidden></div>
               </div>
 
-              <!-- TRY TO Tier -->
               <section class="tier-section tier-try" aria-labelledby="tier-try-heading">
                 <div class="tier-header">
                   <div class="tier-title-group">
@@ -153,7 +198,6 @@
                 <div id="tier-try-list" class="tier-list"></div>
               </section>
 
-              <!-- BETTER IF Tier (collapsible) -->
               <details id="tier-better-drawer" class="tier-section tier-better tier-details">
                 <summary class="tier-header tier-summary">
                   <div class="tier-title-group">
@@ -165,13 +209,11 @@
                 <div id="tier-better-list" class="tier-list tier-list-inner"></div>
               </details>
 
-              <!-- Collapsed Later Drawer -->
               <details id="later-drawer" class="later-drawer">
                 <summary class="later-summary">Later</summary>
                 <div id="later-list" class="later-list"></div>
               </details>
 
-              <!-- Ask Guardian for Help -->
               <div class="help-row">
                 <button type="button" id="btn-ask-help" class="btn btn-help btn-full">Ask Guardian for Help</button>
                 <p id="help-status" class="status-line" hidden aria-live="polite"></p>
@@ -180,179 +222,131 @@
           </div>
         </section>
 
-        <!-- TAB 2: PLAN (MASTER HUB) -->
-        <section id="tab-plan" class="tab-panel" role="tabpanel" aria-labelledby="nav-plan" hidden>
-          <!-- 4-mode segmented switcher -->
-          <div class="segmented-bar" role="tablist" aria-label="Planner view">
-            <button type="button" class="seg-btn" data-plan-mode="ordered" role="tab" aria-selected="true">All (Ordered)</button>
-            <button type="button" class="seg-btn" data-plan-mode="goals" role="tab" aria-selected="false">By Goal</button>
-            <button type="button" class="seg-btn" data-plan-mode="today" role="tab" aria-selected="false">Today</button>
-            <button type="button" class="seg-btn" data-plan-mode="calendar" role="tab" aria-selected="false">Calendar</button>
+        <!-- TAB 3: CAL (Dedicated Calendar & Whole-Schema Day Switcher) -->
+        <section id="tab-cal" class="tab-panel" role="tabpanel" aria-labelledby="nav-cal" hidden>
+          <div class="desktop-two-col">
+            <section class="card">
+              <div class="cal-header">
+                <button type="button" id="btn-cal-prev" class="btn btn-quiet btn-compact" aria-label="Previous month">‹</button>
+                <h2 id="cal-month-label" class="section-title">Month</h2>
+                <div class="cal-header-right">
+                  <button type="button" id="btn-cal-today" class="btn btn-quiet btn-compact">Today</button>
+                  <button type="button" id="btn-cal-next" class="btn btn-quiet btn-compact" aria-label="Next month">›</button>
+                </div>
+              </div>
+              <div class="cal-weekdays" aria-hidden="true">
+                <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+              </div>
+              <div id="cal-grid" class="cal-grid" role="grid" aria-label="Monthly calendar"></div>
+              <div class="cal-legend">
+                <span class="legend-item"><span class="tier-dot dot-must"></span>MUST</span>
+                <span class="legend-item"><span class="tier-dot dot-try"></span>24h Block</span>
+                <span class="legend-item"><span class="tier-dot dot-better"></span>Goal / Win</span>
+              </div>
+              <p class="muted-copy cal-hint">Tap a date to switch the whole app to that day. Double-tap to open its 24h view.</p>
+            </section>
+
+            <!-- Day Preview Card -->
+            <section class="card">
+              <div class="section-head">
+                <h2 id="cal-preview-title" class="section-title">Selected Day</h2>
+                <button type="button" id="btn-cal-open-day" class="btn btn-primary btn-compact">Open 24h Day</button>
+              </div>
+              <div id="cal-preview-stats" class="cal-stats-row"></div>
+              <label class="field">
+                <span class="field-label">Day note</span>
+                <input id="cal-day-note" class="input input-slim" type="text" maxlength="240" placeholder="One-line focus or note for this day..." autocomplete="off" />
+              </label>
+              <div id="cal-preview-goals" class="stack-list" hidden></div>
+              <div id="cal-preview-list" class="stack-list"></div>
+              <div class="cal-actions-grid">
+                <button type="button" id="btn-cal-add-task" class="btn btn-secondary btn-compact">+ Add Task</button>
+                <button type="button" id="btn-cal-stamp-tpl" class="btn btn-secondary btn-compact">Stamp Day Tpl</button>
+                <button type="button" id="btn-cal-copy-prev" class="btn btn-quiet btn-compact">Copy Prev Day</button>
+                <button type="button" id="btn-cal-carry-over" class="btn btn-quiet btn-compact">Carry → Tomorrow</button>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- TAB 4: HUB (Cross-Day Order, Goals & Templates) -->
+        <section id="tab-hub" class="tab-panel" role="tabpanel" aria-labelledby="nav-hub" hidden>
+          <div class="segmented-bar hub-seg-bar" role="tablist" aria-label="Hub view">
+            <button type="button" class="seg-btn" data-hub-mode="order" role="tab" aria-selected="true">Day Order</button>
+            <button type="button" class="seg-btn" data-hub-mode="goals" role="tab" aria-selected="false">Goals</button>
+            <button type="button" class="seg-btn" data-hub-mode="templates" role="tab" aria-selected="false">Templates</button>
           </div>
 
-          <!-- Quick Planner Filter Chips -->
-          <div class="plan-filter-bar">
-            <div class="plan-chip-group" role="group" aria-label="Schedule filter">
-              <button type="button" class="chip-btn" data-plan-sched="all" aria-pressed="true">All</button>
-              <button type="button" class="chip-btn" data-plan-sched="unscheduled" aria-pressed="false">Unscheduled</button>
-              <button type="button" class="chip-btn" data-plan-sched="timed" aria-pressed="false">Timed</button>
-            </div>
-            <div class="plan-chip-group" role="group" aria-label="Planner energy filter">
-              <button type="button" class="chip-btn" data-plan-energy="all" aria-pressed="true">Any energy</button>
-              <button type="button" class="chip-btn" data-plan-energy="low" aria-pressed="false">Low</button>
-              <button type="button" class="chip-btn" data-plan-energy="steady" aria-pressed="false">Steady</button>
-              <button type="button" class="chip-btn" data-plan-energy="deep" aria-pressed="false">Deep</button>
-            </div>
-          </div>
-
-          <!-- PLAN MODE 1: All (Ordered) -->
-          <div id="plan-mode-ordered" class="plan-mode-panel">
+          <!-- HUB MODE 1: Day Order -->
+          <div id="hub-mode-order" class="plan-mode-panel">
             <div class="section-head">
-              <span class="muted-copy">Reorder within each tier with ↑ ↓ or drag on desktop.</span>
-              <button type="button" id="btn-plan-add-task" class="btn btn-secondary btn-compact">+ Task</button>
+              <span class="muted-copy">Ordered tasks for active day. Use ↑ ↓ or drag on desktop.</span>
+              <button type="button" id="btn-hub-add-task" class="btn btn-secondary btn-compact">+ Task</button>
             </div>
-
             <section class="tier-section tier-must">
               <div class="tier-header">
-                <div class="tier-title-group">
-                  <span class="tier-dot dot-must" aria-hidden="true"></span>
-                  <h2 class="tier-heading">MUST</h2>
-                </div>
-                <span id="plan-must-count" class="muted-value">0</span>
+                <div class="tier-title-group"><span class="tier-dot dot-must"></span><h2 class="tier-heading">MUST</h2></div>
+                <span id="hub-must-count" class="muted-value">0</span>
               </div>
-              <div id="plan-must-list" class="tier-list" data-tier-drop="must"></div>
+              <div id="hub-must-list" class="tier-list" data-tier-drop="must"></div>
             </section>
-
             <section class="tier-section tier-try">
               <div class="tier-header">
-                <div class="tier-title-group">
-                  <span class="tier-dot dot-try" aria-hidden="true"></span>
-                  <h2 class="tier-heading">TRY TO</h2>
-                </div>
-                <span id="plan-try-count" class="muted-value">0</span>
+                <div class="tier-title-group"><span class="tier-dot dot-try"></span><h2 class="tier-heading">TRY TO</h2></div>
+                <span id="hub-try-count" class="muted-value">0</span>
               </div>
-              <div id="plan-try-list" class="tier-list" data-tier-drop="try"></div>
+              <div id="hub-try-list" class="tier-list" data-tier-drop="try"></div>
             </section>
-
             <section class="tier-section tier-better">
               <div class="tier-header">
-                <div class="tier-title-group">
-                  <span class="tier-dot dot-better" aria-hidden="true"></span>
-                  <h2 class="tier-heading">BETTER IF</h2>
-                </div>
-                <span id="plan-better-count" class="muted-value">0</span>
+                <div class="tier-title-group"><span class="tier-dot dot-better"></span><h2 class="tier-heading">BETTER IF</h2></div>
+                <span id="hub-better-count" class="muted-value">0</span>
               </div>
-              <div id="plan-better-list" class="tier-list" data-tier-drop="better"></div>
+              <div id="hub-better-list" class="tier-list" data-tier-drop="better"></div>
             </section>
           </div>
 
-          <!-- PLAN MODE 2: By Goal -->
-          <div id="plan-mode-goals" class="plan-mode-panel" hidden>
+          <!-- HUB MODE 2: Goals (Cross-day) -->
+          <div id="hub-mode-goals" class="plan-mode-panel" hidden>
             <div class="section-head">
-              <h2 class="section-title">Goals</h2>
+              <h2 class="section-title">Shared Goals (Across All Days)</h2>
               <button type="button" id="btn-open-goal-dialog" class="btn btn-primary btn-compact">+ Goal</button>
             </div>
             <div id="goals-list" class="goals-grid"></div>
-
-            <details id="unassigned-goal-drawer" class="tier-section tier-details">
-              <summary class="tier-header tier-summary">
-                <span class="tier-heading">General / Unassigned</span>
-                <span id="unassigned-count" class="muted-value">0</span>
-              </summary>
-              <div id="unassigned-goal-list" class="tier-list tier-list-inner"></div>
-            </details>
-
             <details id="archived-goals-drawer" class="sub-drawer card" hidden>
               <summary class="sub-summary">Archived goals</summary>
               <div id="archived-goals-list" class="stack-list sub-drawer-body"></div>
             </details>
           </div>
 
-          <!-- PLAN MODE 3: Today Timeline -->
-          <div id="plan-mode-today" class="plan-mode-panel" hidden>
+          <!-- HUB MODE 3: Templates -->
+          <div id="hub-mode-templates" class="plan-mode-panel" hidden>
             <div class="desktop-two-col">
               <section class="card">
                 <div class="section-head">
-                  <h2 class="section-title">Today Timeline (06:00–23:30)</h2>
-                  <button type="button" id="btn-today-add-timed" class="btn btn-secondary btn-compact">+ Timed task</button>
+                  <h2 class="section-title">Table Templates</h2>
+                  <button type="button" id="btn-new-table-tpl" class="btn btn-quiet btn-compact">+ New</button>
                 </div>
-                <div id="today-overlap-warning" class="overlap-warning" hidden aria-live="polite"></div>
-                <div id="today-timeline" class="timeline-list"></div>
+                <div id="table-templates-list" class="stack-list"></div>
               </section>
-
               <section class="card">
                 <div class="section-head">
-                  <h2 class="section-title">Today (No Time Yet)</h2>
-                  <span id="today-untimed-count" class="muted-value">0</span>
+                  <h2 class="section-title">Day Templates</h2>
+                  <button type="button" id="btn-new-day-tpl" class="btn btn-quiet btn-compact">Save Current Day</button>
                 </div>
-                <div id="today-untimed-list" class="stack-list"></div>
-              </section>
-            </div>
-          </div>
-
-          <!-- PLAN MODE 4: Calendar -->
-          <div id="plan-mode-calendar" class="plan-mode-panel" hidden>
-            <div class="desktop-two-col">
-              <section class="card">
-                <div class="cal-header">
-                  <button type="button" id="btn-cal-prev" class="btn btn-quiet btn-compact" aria-label="Previous month">‹</button>
-                  <h2 id="cal-month-label" class="section-title">Month</h2>
-                  <div class="cal-header-right">
-                    <button type="button" id="btn-cal-today" class="btn btn-quiet btn-compact">Today</button>
-                    <button type="button" id="btn-cal-next" class="btn btn-quiet btn-compact" aria-label="Next month">›</button>
-                  </div>
-                </div>
-                <div class="cal-weekdays" aria-hidden="true">
-                  <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
-                </div>
-                <div id="cal-grid" class="cal-grid" role="grid" aria-label="Monthly calendar"></div>
-                <div class="cal-legend">
-                  <span class="legend-item"><span class="tier-dot dot-must"></span>MUST</span>
-                  <span class="legend-item"><span class="tier-dot dot-try"></span>Timed</span>
-                  <span class="legend-item"><span class="tier-dot dot-better"></span>Goal due</span>
-                </div>
-              </section>
-
-              <section class="card">
-                <div class="section-head">
-                  <h2 id="cal-selected-label" class="section-title">Selected Date</h2>
-                  <span id="cal-selected-count" class="muted-value">0</span>
-                </div>
-                <div id="cal-day-goals" class="stack-list" hidden></div>
-                <div id="cal-day-tasks" class="stack-list"></div>
-
-                <form id="cal-quick-add-form" class="cal-quick-add" autocomplete="off">
-                  <input
-                    id="cal-quick-title"
-                    class="input input-slim"
-                    type="text"
-                    maxlength="160"
-                    placeholder="+ Add task on this date"
-                    required
-                    autocomplete="off"
-                  />
-                  <div class="cal-quick-row">
-                    <select id="cal-quick-tier" class="input input-slim" aria-label="Task tier">
-                      <option value="must">MUST</option>
-                      <option value="try" selected>TRY TO</option>
-                      <option value="better">BETTER IF</option>
-                    </select>
-                    <button type="button" id="cal-quick-clock" class="btn btn-secondary btn-compact">🕒 Set time</button>
-                    <button type="submit" class="btn btn-primary btn-compact">Add</button>
-                  </div>
-                </form>
+                <div id="day-templates-list" class="stack-list"></div>
               </section>
             </div>
           </div>
         </section>
 
-        <!-- TAB 3: DAY + BODY -->
-        <section id="tab-body" class="tab-panel" role="tabpanel" aria-labelledby="nav-body" hidden>
+        <!-- TAB 5: SETTINGS (Selected Day Body/Wins, Sync & Media) -->
+        <section id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="nav-settings" hidden>
           <div class="desktop-two-col">
             <div class="col-stack">
               <div class="card">
                 <div class="section-head">
-                  <h2 class="section-title">Water</h2>
+                  <h2 class="section-title">Water (<span id="body-date-label">Today</span>)</h2>
                   <span id="water-readout" class="muted-value">0 / 2000 mL</span>
                 </div>
                 <div class="progress-track progress-track-lg" role="progressbar" aria-label="Daily water progress" id="water-bar-wrap" aria-valuemin="0" aria-valuemax="2000" aria-valuenow="0">
@@ -360,14 +354,12 @@
                 </div>
                 <div class="water-actions">
                   <button type="button" id="btn-water-add" class="btn btn-primary">+250 mL</button>
-                  <button type="button" id="btn-water-sub" class="btn btn-quiet btn-water-sub" aria-label="Remove 250 milliliters">-250 mL</button>
+                  <button type="button" id="btn-water-sub" class="btn btn-quiet btn-water-sub">-250 mL</button>
                 </div>
               </div>
 
               <div class="card">
-                <div class="section-head">
-                  <h2 class="section-title">Meals</h2>
-                </div>
+                <h2 class="section-title">Meals</h2>
                 <div class="meals-grid">
                   <button type="button" class="meal-btn" data-meal="breakfast" aria-pressed="false">Breakfast</button>
                   <button type="button" class="meal-btn" data-meal="lunch" aria-pressed="false">Lunch</button>
@@ -383,80 +375,47 @@
                 </div>
                 <div id="meds-list" class="stack-list"></div>
               </div>
-            </div>
 
-            <div class="col-stack">
-              <div class="card">
-                <div class="section-head">
-                  <h2 class="section-title">Daily Blocks</h2>
-                  <button type="button" id="btn-open-block-dialog" class="btn btn-quiet btn-compact">+ Block</button>
-                </div>
-                <div id="blocks-list" class="stack-list"></div>
-              </div>
-
-              <!-- Collapsible Done Today Log + Wrap Up Day -->
+              <!-- Collapsible Done This Day + Wrap Up Day -->
               <details id="done-today-drawer" class="card tier-details" open>
                 <summary class="section-head tier-summary summary-no-pad">
-                  <h2 class="section-title">Done Today</h2>
+                  <h2 class="section-title">Done This Day</h2>
                   <span id="done-today-badge" class="muted-value">0</span>
                 </summary>
                 <div id="done-today-list" class="stack-list tier-list-inner"></div>
                 <div class="wrapup-row">
                   <button type="button" id="btn-wrap-up" class="btn btn-secondary btn-full">Wrap Up Day</button>
+                  <button type="button" id="btn-wrap-carry" class="btn btn-quiet btn-full" hidden>Carry Unfinished MUST/TRY → Tomorrow</button>
                   <p id="wrapup-status" class="status-line" hidden aria-live="polite"></p>
                 </div>
               </details>
             </div>
-          </div>
-        </section>
 
-        <!-- TAB 4: SETTINGS -->
-        <section id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="nav-settings" hidden>
-          <div class="desktop-two-col">
             <div class="col-stack">
               <div class="card">
-                <h2 class="section-title">Google Drive Bridge</h2>
+                <h2 class="section-title">Google Sheets Sync</h2>
                 <p class="muted-copy">Stored only on this device. Never included in exported backups.</p>
-
                 <form id="sync-form" class="form-stack" autocomplete="off">
                   <label class="field">
                     <span class="field-label">Web App URL</span>
-                    <input
-                      id="sync-url"
-                      class="input"
-                      type="url"
-                      inputmode="url"
-                      placeholder="https://script.google.com/macros/s/..."
-                      autocomplete="off"
-                      autocapitalize="none"
-                      autocorrect="off"
-                      spellcheck="false"
-                    />
+                    <input id="sync-url" class="input" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/..." autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" />
                   </label>
-
                   <label class="field">
                     <span class="field-label">Secret</span>
                     <div class="secret-row">
-                      <input
-                        id="sync-secret"
-                        class="input"
-                        type="password"
-                        placeholder="Shared secret"
-                        autocomplete="off"
-                        autocapitalize="none"
-                        autocorrect="off"
-                        spellcheck="false"
-                      />
+                      <input id="sync-secret" class="input" type="password" placeholder="Shared secret" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" />
                       <button type="button" id="btn-toggle-secret" class="btn btn-quiet btn-compact">Show</button>
                     </div>
                   </label>
-
+                  <label class="toggle-row">
+                    <input id="chk-drive-media" type="checkbox" />
+                    <span>Enable Drive Photo Sync (optional)</span>
+                  </label>
                   <div class="sync-actions">
                     <button type="button" id="btn-sync-save" class="btn btn-secondary">Save</button>
                     <button type="button" id="btn-sync-now" class="btn btn-primary">Sync Now</button>
                   </div>
                 </form>
-
                 <p id="sync-status" class="status-line" aria-live="polite">Not synced yet.</p>
               </div>
 
@@ -467,16 +426,7 @@
                   <label class="field">
                     <span class="field-label">Guardian Secret</span>
                     <div class="secret-row">
-                      <input
-                        id="sync-guardian-secret"
-                        class="input"
-                        type="password"
-                        placeholder="Guardian secret"
-                        autocomplete="off"
-                        autocapitalize="none"
-                        autocorrect="off"
-                        spellcheck="false"
-                      />
+                      <input id="sync-guardian-secret" class="input" type="password" placeholder="Guardian secret" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" />
                       <button type="button" id="btn-toggle-guardian-secret" class="btn btn-quiet btn-compact">Show</button>
                     </div>
                   </label>
@@ -484,23 +434,15 @@
                 </div>
                 <p id="guardian-link-status" class="status-line" aria-live="polite"></p>
               </div>
-            </div>
 
-            <div class="col-stack">
               <div class="card">
-                <h2 class="section-title">Backup</h2>
-                <p class="muted-copy">Plain JSON with tasks, goals, blocks, daily basics, and win history only.</p>
+                <h2 class="section-title">Backup &amp; Sensory</h2>
                 <div class="sync-actions">
                   <button type="button" id="btn-export-json" class="btn btn-secondary">Export JSON</button>
                   <button type="button" id="btn-import-json" class="btn btn-secondary">Import JSON</button>
                   <input id="import-file-input" type="file" accept=".json,application/json" hidden />
                 </div>
                 <p id="backup-status" class="status-line" aria-live="polite"></p>
-              </div>
-
-              <div class="card">
-                <h2 class="section-title">Sensory Reset</h2>
-                <p class="muted-copy">Dim the screen for a calm 2-minute breather with optional brown noise.</p>
                 <button type="button" id="btn-sensory-open" class="btn btn-secondary btn-full">Start Sensory Reset</button>
               </div>
             </div>
@@ -520,10 +462,8 @@
             <button type="button" id="btn-guardian-leave" class="btn btn-quiet btn-compact">Leave Monitor Mode</button>
           </div>
         </header>
-
         <p id="guardian-status" class="status-line" aria-live="polite"></p>
         <div id="guardian-help-alerts" class="guardian-help-alerts" hidden aria-live="polite"></div>
-
         <article class="card card-now">
           <div class="card-top">
             <span id="g-now-eyebrow" class="eyebrow">ACTIVE TASK</span>
@@ -539,7 +479,6 @@
             <p id="g-now-breadcrumb" class="meta-text"></p>
           </div>
         </article>
-
         <article class="card">
           <div class="section-head">
             <h2 class="section-title">Task Queue</h2>
@@ -547,81 +486,85 @@
           </div>
           <div id="g-queue-list" class="stack-list"></div>
         </article>
-
         <article class="card">
-          <div class="section-head">
-            <h2 class="section-title">Today's Schedule</h2>
-          </div>
+          <div class="section-head"><h2 class="section-title">Today's Schedule</h2></div>
           <div id="g-blocks-list" class="stack-list"></div>
         </article>
-
         <article class="card">
           <div class="section-head">
             <h2 class="section-title">Body</h2>
             <span id="g-water-readout" class="muted-value">0 / 2000 mL</span>
           </div>
-          <div class="progress-track progress-track-lg" aria-hidden="true">
-            <div id="g-water-bar" class="progress-fill progress-fill-better"></div>
-          </div>
+          <div class="progress-track progress-track-lg"><div id="g-water-bar" class="progress-fill progress-fill-better"></div></div>
           <div id="g-meals-row" class="g-meals-row"></div>
           <div id="g-meds-list" class="stack-list"></div>
         </article>
-
         <article class="card">
-          <div class="section-head">
-            <h2 class="section-title">Send Support</h2>
-          </div>
+          <h2 class="section-title">Send Support</h2>
           <form id="guardian-support-form" class="form-stack" autocomplete="off">
-            <div class="energy-pills energy-pills-dialog" role="group" aria-label="Support message type">
+            <div class="energy-pills energy-pills-dialog" role="group">
               <button type="button" class="pill-btn" data-support-kind="nudge" aria-pressed="true">Nudge</button>
               <button type="button" class="pill-btn" data-support-kind="suggest_task" aria-pressed="false">Suggest Task</button>
             </div>
-            <label class="field">
-              <span class="field-label" id="g-support-label">Message</span>
-              <input id="g-support-input" class="input" type="text" maxlength="200" placeholder="Gentle check-in or encouragement" autocomplete="off" />
-            </label>
+            <input id="g-support-input" class="input" type="text" maxlength="200" placeholder="Gentle check-in" autocomplete="off" />
             <button type="submit" id="btn-guardian-send" class="btn btn-primary">Send</button>
           </form>
           <p id="g-support-status" class="status-line" aria-live="polite"></p>
         </article>
       </section>
 
-      <!-- Bottom Tab Bar (Mobile) -->
-      <nav id="owner-tab-bar" class="tab-bar" role="tablist" aria-label="Primary navigation">
-        <button id="nav-now" type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="tab-now" data-tab="now">NOW</button>
-        <button id="nav-plan" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-plan" data-tab="plan">PLAN</button>
-        <button id="nav-body" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-body" data-tab="body">DAY + BODY</button>
-        <button id="nav-settings" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings">SETTINGS</button>
+      <!-- 5-Tab Bottom Navigation Bar (Mobile) -->
+      <nav id="owner-tab-bar" class="tab-bar tab-bar-5" role="tablist" aria-label="Primary navigation">
+        <button id="nav-day" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-day" data-tab="day">
+          <svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9h16M9 9v11"/></svg>
+          <span>DAY</span>
+        </button>
+        <button id="nav-now" type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="tab-now" data-tab="now">
+          <svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>
+          <span>NOW</span>
+        </button>
+        <button id="nav-cal" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-cal" data-tab="cal">
+          <svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>
+          <span>CAL</span>
+        </button>
+        <button id="nav-hub" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-hub" data-tab="hub">
+          <svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+          <span>HUB</span>
+        </button>
+        <button id="nav-settings" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings">
+          <svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1-2 2-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V20h-2.8v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1-2-2 .1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H4v-2.8h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1 2-2 .1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V4h2.8v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1 2 2-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H20v2.8h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>
+          <span>SETTINGS</span>
+        </button>
       </nav>
     </div>
 
-    <!-- Undo Toast (5s after Done) -->
+    <!-- Undo Toast Stack -->
     <div id="undo-toast" class="toast" role="status" aria-live="polite" hidden>
-      <span id="undo-toast-text" class="toast-text">Done. Small win logged.</span>
+      <span id="undo-toast-text" class="toast-text">Done.</span>
       <button type="button" id="btn-undo-done" class="btn btn-toast">Undo</button>
     </div>
 
-    <!-- DIALOG: Reusable Analog Clock-Face Time Picker (Pure JS + SVG) -->
+    <!-- Hidden reusable file inputs for media -->
+    <input id="media-file-input" type="file" accept="image/*" multiple hidden />
+    <input id="media-camera-input" type="file" accept="image/*" capture="environment" hidden />
+
+    <!-- DIALOG: Reusable Analog Clock-Face Time Picker -->
     <dialog id="dialog-clock" class="sheet clock-sheet" aria-labelledby="clock-dialog-title">
       <div class="dialog-body clock-body">
         <div class="clock-head">
           <h2 id="clock-dialog-title" class="section-title">Set time</h2>
           <div class="clock-head-btns">
             <button type="button" id="clock-mode-24h" class="btn btn-quiet btn-compact" aria-pressed="false">12h</button>
-            <button type="button" id="clock-toggle-kbd" class="btn btn-quiet btn-compact" aria-label="Toggle keyboard time input" aria-pressed="false">⌨</button>
+            <button type="button" id="clock-toggle-kbd" class="btn btn-quiet btn-compact" aria-label="Toggle keyboard input" aria-pressed="false">⌨</button>
           </div>
         </div>
-
-        <!-- Quick Presets -->
-        <div class="clock-presets" role="group" aria-label="Quick time presets">
-          <button type="button" class="chip-btn" data-clock-preset="now15">Now (+15m)</button>
-          <button type="button" class="chip-btn" data-clock-preset="09:00">Morning</button>
-          <button type="button" class="chip-btn" data-clock-preset="14:00">Afternoon</button>
-          <button type="button" class="chip-btn" data-clock-preset="19:00">Evening</button>
+        <div class="clock-presets" role="group" aria-label="Quick presets">
+          <button type="button" class="chip-btn" data-clock-preset="now15">Now +15m</button>
+          <button type="button" class="chip-btn" data-clock-preset="09:00">09:00</button>
+          <button type="button" class="chip-btn" data-clock-preset="14:00">14:00</button>
+          <button type="button" class="chip-btn" data-clock-preset="19:00">19:00</button>
           <button type="button" class="chip-btn" data-clock-preset="clear">Clear</button>
         </div>
-
-        <!-- Digital Readout + AM/PM -->
         <div class="clock-readout-row">
           <div class="clock-digits">
             <button type="button" id="clock-pick-hour" class="clock-digit-btn" aria-pressed="true">09</button>
@@ -633,41 +576,27 @@
             <button type="button" id="clock-pm-btn" class="clock-ampm-btn" aria-pressed="false">PM</button>
           </div>
         </div>
-
-        <!-- Radial SVG Analog Clock Face (256px) -->
         <div id="clock-dial-wrap" class="clock-dial-wrap">
-          <svg
-            id="clock-svg"
-            class="clock-svg"
-            viewBox="0 0 256 256"
-            width="256"
-            height="256"
-            role="slider"
-            aria-label="Analog clock dial"
-          >
+          <svg id="clock-svg" class="clock-svg" viewBox="0 0 256 256" width="256" height="256" role="slider" aria-label="Analog clock dial">
             <circle cx="128" cy="128" r="122" class="clock-face-bg" />
-            <line id="clock-hand-line" x1="128" y1="128" x2="128" y2="42" class="clock-hand-line" />
-            <circle id="clock-hand-tip" cx="128" cy="42" r="19" class="clock-hand-tip" />
+            <line id="clock-hand-line" x1="128" y1="128" x2="128" y2="36" class="clock-hand-line" />
+            <circle id="clock-hand-tip" cx="128" cy="36" r="19" class="clock-hand-tip" />
             <circle cx="128" cy="128" r="4.5" class="clock-center-dot" />
             <g id="clock-markers"></g>
           </svg>
         </div>
-
-        <!-- Keyboard HH:MM fallback (>= 16px to avoid iOS zoom) -->
-        <div id="clock-kbd-wrap" class="clock-kbd-wrap" hidden>
+        <div id="clock-kbd-wrap" hidden>
           <label class="field">
             <span class="field-label">Direct time (HH:MM)</span>
             <input id="clock-kbd-input" class="input clock-kbd-input" type="time" step="60" value="09:00" />
           </label>
         </div>
-
-        <!-- Duration chips + calculated range -->
         <div id="clock-duration-wrap" class="clock-duration-wrap">
           <div class="section-head">
             <span class="field-label">Duration</span>
             <span id="clock-range-label" class="clock-range-label">09:00 – 09:30</span>
           </div>
-          <div class="duration-chips" role="group" aria-label="Task duration">
+          <div class="duration-chips" role="group">
             <button type="button" class="chip-btn" data-dur="15" aria-pressed="false">15m</button>
             <button type="button" class="chip-btn" data-dur="30" aria-pressed="true">30m</button>
             <button type="button" class="chip-btn" data-dur="45" aria-pressed="false">45m</button>
@@ -676,13 +605,10 @@
             <button type="button" class="chip-btn" data-dur="120" aria-pressed="false">2h</button>
           </div>
         </div>
-
-        <!-- Optional Date picker -->
         <label id="clock-date-wrap" class="field">
-          <span class="field-label">Date (optional, defaults to Today)</span>
+          <span class="field-label">Date (optional)</span>
           <input id="clock-date-input" class="input input-slim" type="date" />
         </label>
-
         <div class="dialog-actions">
           <button type="button" class="btn btn-secondary" data-close-dialog="dialog-clock">Cancel</button>
           <button type="button" id="clock-confirm-btn" class="btn btn-primary">Confirm</button>
@@ -690,70 +616,95 @@
       </div>
     </dialog>
 
-    <!-- DIALOG: Add / Edit Task -->
-    <dialog id="dialog-add-task" class="sheet" aria-labelledby="dialog-add-title">
-      <form id="form-add-task" class="dialog-body" method="dialog">
-        <h2 id="dialog-add-title" class="section-title">Add task</h2>
-        <p id="dialog-add-note" class="muted-copy" hidden></p>
+    <!-- DIALOG: Add / Edit Block -->
+    <dialog id="dialog-block" class="sheet" aria-labelledby="dialog-block-title">
+      <form id="form-block" class="dialog-body" method="dialog">
+        <h2 id="dialog-block-title" class="section-title">Add block</h2>
+        <label class="field">
+          <span class="field-label">Title</span>
+          <input id="input-block-title" class="input" type="text" placeholder="Deep work session" required maxlength="140" />
+        </label>
+        <div class="field">
+          <span class="field-label">Time &amp; Duration</span>
+          <button type="button" id="btn-block-clock-open" class="btn btn-secondary btn-full">🕒 09:00 · 1h</button>
+        </div>
+        <div class="field">
+          <span class="field-label">Tier</span>
+          <div class="tier-pick-row" role="group">
+            <button type="button" class="pill-btn" data-block-tier="must" aria-pressed="false">MUST</button>
+            <button type="button" class="pill-btn" data-block-tier="try" aria-pressed="true">TRY TO</button>
+            <button type="button" class="pill-btn" data-block-tier="better" aria-pressed="false">BETTER IF</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">Energy</span>
+          <div class="energy-pills energy-pills-dialog" role="group">
+            <button type="button" class="pill-btn" data-block-energy="low" aria-pressed="false">Low</button>
+            <button type="button" class="pill-btn" data-block-energy="steady" aria-pressed="true">Steady</button>
+            <button type="button" class="pill-btn" data-block-energy="high" aria-pressed="false">High</button>
+          </div>
+        </div>
+        <label class="field">
+          <span class="field-label">Goal (optional)</span>
+          <select id="input-block-goal" class="input"><option value="">No linked goal</option></select>
+        </label>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary" data-close-dialog="dialog-block">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save block</button>
+        </div>
+      </form>
+    </dialog>
 
+    <!-- DIALOG: Add / Edit Task -->
+    <dialog id="dialog-task" class="sheet" aria-labelledby="dialog-task-title">
+      <form id="form-task" class="dialog-body" method="dialog">
+        <h2 id="dialog-task-title" class="section-title">Add task</h2>
+        <p id="dialog-task-note" class="muted-copy" hidden></p>
         <label class="field">
           <span class="field-label">Task</span>
           <input id="input-task-title" class="input" type="text" placeholder="One thing to focus on" required maxlength="160" />
         </label>
-
         <div class="field">
           <span class="field-label">Tier</span>
-          <div class="tier-pick-row" role="group" aria-label="Task tier">
+          <div class="tier-pick-row" role="group">
             <button type="button" class="pill-btn" data-task-tier="must" aria-pressed="false">MUST</button>
             <button type="button" class="pill-btn" data-task-tier="try" aria-pressed="true">TRY TO</button>
             <button type="button" class="pill-btn" data-task-tier="better" aria-pressed="false">BETTER IF</button>
           </div>
         </div>
-
         <div class="field">
-          <span class="field-label">Schedule (Date &amp; Analog Clock)</span>
-          <div class="schedule-row">
-            <input id="input-task-date" class="input input-slim" type="date" aria-label="Scheduled date" />
-            <button type="button" id="btn-task-clock-open" class="btn btn-secondary btn-compact">🕒 Set time</button>
-          </div>
+          <span class="field-label">Time (optional)</span>
+          <button type="button" id="btn-task-clock-open" class="btn btn-secondary btn-full">🕒 Set time</button>
         </div>
-
         <label class="field">
           <span class="field-label">2-minute first step (optional)</span>
-          <input id="input-task-step" class="input" type="text" placeholder="Open the doc and write one line" maxlength="200" />
+          <input id="input-task-step" class="input" type="text" placeholder="Open note and write one line" maxlength="200" />
         </label>
-
         <label class="field">
           <span class="field-label">When / Cue (optional)</span>
           <input id="input-task-cue" class="input" type="text" placeholder="After lunch / 8 PM" maxlength="120" />
         </label>
-
         <div class="two-col">
           <div class="field">
             <span class="field-label">Energy</span>
-            <div class="energy-pills energy-pills-dialog" role="group" aria-label="Task energy tag">
+            <div class="energy-pills energy-pills-dialog" role="group">
               <button type="button" class="pill-btn" data-task-energy="low" aria-pressed="false">Low</button>
               <button type="button" class="pill-btn" data-task-energy="steady" aria-pressed="true">Steady</button>
-              <button type="button" class="pill-btn" data-task-energy="deep" aria-pressed="false">Deep</button>
+              <button type="button" class="pill-btn" data-task-energy="high" aria-pressed="false">High</button>
             </div>
           </div>
-
           <label class="field">
-            <span class="field-label">Focus timer (min)</span>
-            <input id="input-task-timer" class="input" type="number" min="1" max="180" step="1" inputmode="numeric" placeholder="Optional" />
+            <span class="field-label">Timer (min)</span>
+            <input id="input-task-timer" class="input" type="number" min="1" max="180" inputmode="numeric" placeholder="Optional" />
           </label>
         </div>
-
         <label class="field">
           <span class="field-label">Goal (optional)</span>
-          <select id="input-task-goal" class="input">
-            <option value="">No linked goal</option>
-          </select>
+          <select id="input-task-goal" class="input"><option value="">No linked goal</option></select>
         </label>
-
         <div class="dialog-actions">
-          <button type="button" class="btn btn-secondary" data-close-dialog="dialog-add-task">Cancel</button>
-          <button type="submit" id="btn-save-task" class="btn btn-primary">Save</button>
+          <button type="button" class="btn btn-secondary" data-close-dialog="dialog-task">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
         </div>
       </form>
     </dialog>
@@ -762,34 +713,54 @@
     <dialog id="dialog-goal" class="sheet" aria-labelledby="dialog-goal-title">
       <form id="form-goal" class="dialog-body" method="dialog">
         <h2 id="dialog-goal-title" class="section-title">Add goal</h2>
-
         <label class="field">
           <span class="field-label">Goal title</span>
-          <input id="input-goal-title" class="input" type="text" placeholder="Ship personal site v1" required maxlength="120" />
+          <input id="input-goal-title" class="input" type="text" required maxlength="120" placeholder="Ship portfolio v1" />
         </label>
-
-        <div class="field">
-          <span class="field-label">Target date &amp; optional reminder time</span>
-          <div class="schedule-row">
-            <input id="input-goal-date" class="input input-slim" type="date" aria-label="Goal target date" />
-            <button type="button" id="btn-goal-clock-open" class="btn btn-secondary btn-compact">🕒 Reminder</button>
-          </div>
+        <div class="schedule-row">
+          <input id="input-goal-date" class="input input-slim" type="date" aria-label="Target date" />
+          <button type="button" id="btn-goal-clock-open" class="btn btn-secondary btn-compact">🕒 Reminder</button>
         </div>
-
-        <div class="field">
-          <span class="field-label">Accent</span>
-          <div class="color-swatch-row" role="group" aria-label="Goal color">
-            <button type="button" class="swatch-btn" data-goal-color="#7f97cc" aria-pressed="true" aria-label="Indigo" style="--swatch:#7f97cc"></button>
-            <button type="button" class="swatch-btn" data-goal-color="#6ea895" aria-pressed="false" aria-label="Emerald" style="--swatch:#6ea895"></button>
-            <button type="button" class="swatch-btn" data-goal-color="#d49468" aria-pressed="false" aria-label="Amber" style="--swatch:#d49468"></button>
-            <button type="button" class="swatch-btn" data-goal-color="#9e8ec4" aria-pressed="false" aria-label="Lavender" style="--swatch:#9e8ec4"></button>
-            <button type="button" class="swatch-btn" data-goal-color="#7da7b8" aria-pressed="false" aria-label="Slate blue" style="--swatch:#7da7b8"></button>
-          </div>
+        <div class="color-swatch-row" role="group" aria-label="Goal color">
+          <button type="button" class="swatch-btn" data-goal-color="#7f97cc" aria-pressed="true" style="--swatch:#7f97cc" aria-label="Indigo"></button>
+          <button type="button" class="swatch-btn" data-goal-color="#6ea895" aria-pressed="false" style="--swatch:#6ea895" aria-label="Emerald"></button>
+          <button type="button" class="swatch-btn" data-goal-color="#d49468" aria-pressed="false" style="--swatch:#d49468" aria-label="Amber"></button>
+          <button type="button" class="swatch-btn" data-goal-color="#9e8ec4" aria-pressed="false" style="--swatch:#9e8ec4" aria-label="Lavender"></button>
+          <button type="button" class="swatch-btn" data-goal-color="#7da7b8" aria-pressed="false" style="--swatch:#7da7b8" aria-label="Slate"></button>
         </div>
-
         <div class="dialog-actions">
           <button type="button" class="btn btn-secondary" data-close-dialog="dialog-goal">Cancel</button>
           <button type="submit" class="btn btn-primary">Save goal</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- DIALOG: Add Table Picker -->
+    <dialog id="dialog-add-table" class="sheet" aria-labelledby="dialog-table-title">
+      <div class="dialog-body">
+        <h2 id="dialog-table-title" class="section-title">Add Mini-Table</h2>
+        <div id="table-preset-list" class="stack-list"></div>
+        <button type="button" class="btn btn-secondary" data-close-dialog="dialog-add-table">Cancel</button>
+      </div>
+    </dialog>
+
+    <!-- DIALOG: Apply / Stamp Day Template -->
+    <dialog id="dialog-day-tpl" class="sheet" aria-labelledby="dialog-day-tpl-title">
+      <div class="dialog-body">
+        <h2 id="dialog-day-tpl-title" class="section-title">Apply Day Template</h2>
+        <div id="day-tpl-picker-list" class="stack-list"></div>
+        <button type="button" class="btn btn-secondary" data-close-dialog="dialog-day-tpl">Cancel</button>
+      </div>
+    </dialog>
+
+    <!-- DIALOG: Move Task to Date -->
+    <dialog id="dialog-move-date" class="sheet" aria-labelledby="dialog-move-title">
+      <form id="form-move-date" class="dialog-body" method="dialog">
+        <h2 id="dialog-move-title" class="section-title">Move to Date</h2>
+        <input id="input-move-date" class="input" type="date" required />
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary" data-close-dialog="dialog-move-date">Cancel</button>
+          <button type="submit" class="btn btn-primary">Move</button>
         </div>
       </form>
     </dialog>
@@ -799,52 +770,10 @@
       <form id="form-pause" class="dialog-body" method="dialog">
         <h2 id="dialog-pause-title" class="section-title">Pause gently</h2>
         <p class="muted-copy">Leave a tiny breadcrumb so coming back feels easy.</p>
-
-        <label class="field">
-          <span class="field-label">Next tiny step</span>
-          <input id="input-breadcrumb" class="input" type="text" placeholder="Where should future-you pick up?" maxlength="200" />
-        </label>
-
+        <input id="input-breadcrumb" class="input" type="text" placeholder="Where should future-you pick up?" maxlength="200" />
         <div class="dialog-actions">
           <button type="button" class="btn btn-secondary" data-close-dialog="dialog-pause">Cancel</button>
           <button type="submit" class="btn btn-primary">Save breadcrumb</button>
-        </div>
-      </form>
-    </dialog>
-
-    <!-- DIALOG: Add Time Block -->
-    <dialog id="dialog-add-block" class="sheet" aria-labelledby="dialog-block-title">
-      <form id="form-add-block" class="dialog-body" method="dialog">
-        <h2 id="dialog-block-title" class="section-title">Add time block</h2>
-
-        <label class="field">
-          <span class="field-label">Block</span>
-          <input id="input-block-title" class="input" type="text" placeholder="Morning walk" required maxlength="120" />
-        </label>
-
-        <div class="two-col">
-          <label class="field">
-            <span class="field-label">Start</span>
-            <input id="input-block-start" class="input" type="time" value="09:00" required />
-          </label>
-
-          <label class="field">
-            <span class="field-label">Minutes</span>
-            <input id="input-block-duration" class="input" type="number" min="5" max="480" step="5" value="30" inputmode="numeric" required />
-          </label>
-        </div>
-
-        <div class="field">
-          <span class="field-label">Type</span>
-          <div class="energy-pills energy-pills-dialog" role="group" aria-label="Block flexibility">
-            <button type="button" class="pill-btn" data-block-kind="flexible" aria-pressed="true">Flexible</button>
-            <button type="button" class="pill-btn" data-block-kind="fixed" aria-pressed="false">Fixed</button>
-          </div>
-        </div>
-
-        <div class="dialog-actions">
-          <button type="button" class="btn btn-secondary" data-close-dialog="dialog-add-block">Cancel</button>
-          <button type="submit" class="btn btn-primary">Add block</button>
         </div>
       </form>
     </dialog>
@@ -853,17 +782,14 @@
     <dialog id="dialog-add-med" class="sheet" aria-labelledby="dialog-med-title">
       <form id="form-add-med" class="dialog-body" method="dialog">
         <h2 id="dialog-med-title" class="section-title">Add med</h2>
-
         <label class="field">
           <span class="field-label">Name</span>
           <input id="input-med-name" class="input" type="text" placeholder="Med name" required maxlength="80" />
         </label>
-
         <label class="field">
           <span class="field-label">Cooldown lock (minutes)</span>
           <input id="input-med-cooldown" class="input" type="number" min="15" max="1440" step="15" value="240" inputmode="numeric" required />
         </label>
-
         <div class="dialog-actions">
           <button type="button" class="btn btn-secondary" data-close-dialog="dialog-add-med">Cancel</button>
           <button type="submit" class="btn btn-primary">Add med</button>
@@ -871,15 +797,53 @@
       </form>
     </dialog>
 
-    <!-- Sensory Reset Fullscreen Overlay -->
-    <div id="sensory-overlay" class="sensory-overlay" role="dialog" aria-modal="true" aria-labelledby="sensory-heading" hidden>
+    <!-- DIALOG: Canvas Sketch Pad -->
+    <dialog id="dialog-sketch" class="sheet sketch-sheet" aria-labelledby="dialog-sketch-title">
+      <div class="dialog-body">
+        <div class="section-head">
+          <h2 id="dialog-sketch-title" class="section-title">Sketch Pad</h2>
+          <div class="sketch-colors">
+            <button type="button" class="swatch-btn swatch-sm" data-pen="#eef1f5" aria-pressed="true" style="--swatch:#eef1f5" aria-label="White"></button>
+            <button type="button" class="swatch-btn swatch-sm" data-pen="#d99166" aria-pressed="false" style="--swatch:#d99166" aria-label="Amber"></button>
+            <button type="button" class="swatch-btn swatch-sm" data-pen="#7f97cc" aria-pressed="false" style="--swatch:#7f97cc" aria-label="Blue"></button>
+            <button type="button" class="swatch-btn swatch-sm" data-pen="#6ea895" aria-pressed="false" style="--swatch:#6ea895" aria-label="Emerald"></button>
+            <button type="button" id="sketch-eraser" class="btn btn-quiet btn-compact" aria-pressed="false">Eraser</button>
+          </div>
+        </div>
+        <canvas id="sketch-canvas" class="sketch-canvas" width="640" height="420"></canvas>
+        <div class="sketch-actions">
+          <button type="button" id="sketch-undo" class="btn btn-quiet btn-compact">Undo</button>
+          <button type="button" id="sketch-clear" class="btn btn-quiet btn-compact">Clear</button>
+          <button type="button" class="btn btn-secondary btn-compact" data-close-dialog="dialog-sketch">Cancel</button>
+          <button type="button" id="sketch-save" class="btn btn-primary btn-compact">Save PNG</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- DIALOG: Zoomable Lightbox -->
+    <dialog id="dialog-lightbox" class="sheet lightbox-sheet" aria-label="Media preview">
+      <div class="dialog-body">
+        <div class="lightbox-stage" id="lightbox-stage">
+          <img id="lightbox-img" class="lightbox-img" alt="Attachment preview" />
+        </div>
+        <input id="lightbox-caption" class="input input-slim" type="text" maxlength="160" placeholder="Add a caption..." autocomplete="off" />
+        <div class="lightbox-actions">
+          <button type="button" id="lightbox-zoom" class="btn btn-quiet btn-compact">Zoom</button>
+          <button type="button" id="lightbox-pin" class="btn btn-secondary btn-compact">Pin to Focus</button>
+          <a id="lightbox-download" class="btn btn-quiet btn-compact" download="attachment.jpg">Download</a>
+          <button type="button" id="lightbox-delete" class="btn btn-quiet btn-compact">Delete</button>
+          <button type="button" class="btn btn-primary btn-compact" data-close-dialog="dialog-lightbox">Close</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Sensory Reset Overlay -->
+    <div id="sensory-overlay" class="sensory-overlay" role="dialog" aria-modal="true" hidden>
       <div class="sensory-inner">
-        <span id="sensory-heading" class="eyebrow eyebrow-muted">SENSORY RESET</span>
+        <span class="eyebrow eyebrow-muted">SENSORY RESET</span>
         <p id="sensory-cue" class="sensory-cue">Breathe in</p>
         <p id="sensory-time" class="sensory-time">02:00</p>
-        <div class="progress-track progress-track-lg sensory-track" aria-hidden="true">
-          <div id="sensory-progress" class="progress-fill progress-fill-better"></div>
-        </div>
+        <div class="progress-track progress-track-lg sensory-track"><div id="sensory-progress" class="progress-fill progress-fill-better"></div></div>
         <div class="sensory-controls">
           <button type="button" id="btn-brown-noise" class="btn btn-secondary" aria-pressed="false">Brown Noise: Off</button>
           <button type="button" id="btn-sensory-close" class="btn btn-primary">Close</button>
