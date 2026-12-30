@@ -8,6 +8,8 @@
   const MAX_BLOCK_START_MIN = 23 * 60 + 30; // Clamp Shift +30m at 23:30
   const DRIFT_DURATION_MS = 5 * 60 * 1000;
   const SENSORY_DURATION_MS = 2 * 60 * 1000;
+  const AUTO_SYNC_DEBOUNCE_MS = 2500;
+  const GUARDIAN_POLL_INTERVAL_MS = 20000;
   const UNDO_TIMEOUT_MS = 5000;
 
   const ENERGY_LABELS = {
@@ -250,6 +252,8 @@
     const fallback = {
       url: "",
       secret: "",
+      guardianSecret: "",
+      role: "owner",
       lastSyncedAt: null,
       lastStatus: "Not synced yet."
     };
@@ -261,6 +265,8 @@
       return {
         url: typeof parsed.url === "string" ? parsed.url.trim() : "",
         secret: typeof parsed.secret === "string" ? parsed.secret.trim() : "",
+        guardianSecret: typeof parsed.guardianSecret === "string" ? parsed.guardianSecret.trim() : "",
+        role: parsed.role === "guardian" ? "guardian" : "owner",
         lastSyncedAt: typeof parsed.lastSyncedAt === "string" ? parsed.lastSyncedAt : null,
         lastStatus: typeof parsed.lastStatus === "string" ? parsed.lastStatus : "Not synced yet."
       };
@@ -288,6 +294,17 @@
   let undoPayload = null;
   let undoTimerId = null;
 
+  // Auto-sync & Guardian Monitor runtime state (never stored in owner state schema)
+  let autoSyncTimerId = null;
+  let guardianPollTimerId = null;
+  let isSyncing = false;
+  let pendingAutoSync = false;
+  let bridgeMessages = [];
+  let monitorState = null;
+  let monitorDoneCount = null;
+  let monitorLastFetchedAt = null;
+  let monitorSupportKind = "nudge";
+
   // Sensory Reset & Web Audio brown noise
   let sensoryEndMs = 0;
   let sensoryStartMs = 0;
@@ -297,15 +314,24 @@
   let noiseGain = null;
   let noiseOn = false;
 
+  function isGuardianMode() {
+    return syncConfig.role === "guardian";
+  }
+
   function touchAndSave() {
     state.updatedAt = new Date().toISOString();
     saveStateRaw(state);
+    scheduleAutoSync();
   }
 
   // DOM references
   const $ = (id) => document.getElementById(id);
 
+  const elOwnerHeader = $("owner-header");
+  const elOwnerMain = $("owner-main");
+  const elOwnerTabBar = $("owner-tab-bar");
   const elHeaderDate = $("header-date");
+  const elGuardianMessagesBanner = $("guardian-messages-banner");
   const tabButtons = Array.from(document.querySelectorAll(".tab-btn"));
   const tabPanels = {
     now: $("tab-now"),
@@ -341,6 +367,8 @@
   const elBtnDrifted = $("btn-drifted");
   const elBtnAdd = $("btn-add");
   const elBtnFresh = $("btn-fresh");
+  const elBtnAskHelp = $("btn-ask-help");
+  const elHelpStatus = $("help-status");
 
   const elNextEnergyBadge = $("next-energy-badge");
   const elNextTitle = $("next-title");
@@ -364,7 +392,39 @@
   const elBtnSyncSave = $("btn-sync-save");
   const elBtnSyncNow = $("btn-sync-now");
   const elSyncStatus = $("sync-status");
+  const elSyncGuardianSecret = $("sync-guardian-secret");
+  const elBtnToggleGuardianSecret = $("btn-toggle-guardian-secret");
+  const elBtnCopyGuardianLink = $("btn-copy-guardian-link");
+  const elGuardianLinkStatus = $("guardian-link-status");
   const elBtnExportJson = $("btn-export-json");
+
+  // Guardian Monitor elements
+  const elGuardianView = $("guardian-view");
+  const elGuardianUpdatedRel = $("guardian-updated-rel");
+  const elBtnGuardianRefresh = $("btn-guardian-refresh");
+  const elBtnGuardianLeave = $("btn-guardian-leave");
+  const elGuardianStatus = $("guardian-status");
+  const elGuardianHelpAlerts = $("guardian-help-alerts");
+  const elGNowEyebrow = $("g-now-eyebrow");
+  const elGNowEnergy = $("g-now-energy");
+  const elGNowTitle = $("g-now-title");
+  const elGNowStepWrap = $("g-now-step-wrap");
+  const elGNowStep = $("g-now-step");
+  const elGNowBreadcrumbWrap = $("g-now-breadcrumb-wrap");
+  const elGNowBreadcrumb = $("g-now-breadcrumb");
+  const elGQueueCounts = $("g-queue-counts");
+  const elGQueueList = $("g-queue-list");
+  const elGBlocksList = $("g-blocks-list");
+  const elGWaterReadout = $("g-water-readout");
+  const elGWaterBar = $("g-water-bar");
+  const elGMealsRow = $("g-meals-row");
+  const elGMedsList = $("g-meds-list");
+  const elGuardianSupportForm = $("guardian-support-form");
+  const supportKindButtons = Array.from(document.querySelectorAll("[data-support-kind]"));
+  const elGSupportLabel = $("g-support-label");
+  const elGSupportInput = $("g-support-input");
+  const elBtnGuardianSend = $("btn-guardian-send");
+  const elGSupportStatus = $("g-support-status");
   const elBtnImportJson = $("btn-import-json");
   const elImportInput = $("import-file-input");
   const elBackupStatus = $("backup-status");
@@ -719,6 +779,9 @@
     if (document.activeElement !== elSyncSecret) {
       elSyncSecret.value = syncConfig.secret;
     }
+    if (document.activeElement !== elSyncGuardianSecret) {
+      elSyncGuardianSecret.value = syncConfig.guardianSecret;
+    }
     elSyncStatus.textContent = formatSyncStatus();
   }
 
@@ -729,8 +792,347 @@
     return `${syncConfig.lastStatus} (${formatTimeHHMM(syncConfig.lastSyncedAt)})`;
   }
 
+  function formatRelativeTime(isoOrMs) {
+    const ts = typeof isoOrMs === "number" ? isoOrMs : Date.parse(isoOrMs);
+    if (!Number.isFinite(ts)) return "Waiting for snapshot…";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 10) return "Updated just now";
+    if (diffSec < 60) return `Updated ${diffSec}s ago`;
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return `Updated ${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    return `Updated ${hrs}h ago`;
+  }
+
+  function normalizeMessages(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    return rawList
+      .filter((m) => m && typeof m === "object" && !m.closed && m.status !== "closed")
+      .map((m, idx) => ({
+        id: typeof m.id === "string" && m.id ? m.id : `msg_${idx}_${Date.now().toString(36)}`,
+        kind: typeof m.kind === "string" ? m.kind : "nudge",
+        from: typeof m.from === "string" ? m.from : "",
+        text: typeof m.text === "string" ? m.text.trim() : "",
+        createdAt: typeof m.createdAt === "string" ? m.createdAt : null
+      }))
+      .filter((m) => m.text);
+  }
+
+  function getIncomingGuardianMessages() {
+    return bridgeMessages.filter(
+      (m) => m.from === "guardian" || (m.from !== "owner" && (m.kind === "nudge" || m.kind === "suggest_task"))
+    );
+  }
+
+  function renderOwnerMessagesBanner() {
+    const incoming = getIncomingGuardianMessages();
+    elGuardianMessagesBanner.textContent = "";
+    if (incoming.length === 0) {
+      elGuardianMessagesBanner.hidden = true;
+      return;
+    }
+
+    elGuardianMessagesBanner.hidden = false;
+    incoming.forEach((msg) => {
+      const card = document.createElement("div");
+      card.className = "guardian-msg-card";
+
+      const label = document.createElement("span");
+      label.className = "guardian-msg-label";
+      label.textContent = msg.kind === "suggest_task" ? "Guardian suggested task" : "Guardian nudge";
+
+      const text = document.createElement("p");
+      text.className = "guardian-msg-text";
+      text.textContent = msg.text;
+
+      const actions = document.createElement("div");
+      actions.className = "guardian-msg-actions";
+
+      if (msg.kind === "suggest_task") {
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "btn btn-secondary btn-compact";
+        addBtn.textContent = "Add as Task";
+        addBtn.addEventListener("click", () => {
+          state.tasks.push({
+            id: makeId("t"),
+            title: msg.text,
+            firstStep: "",
+            breadcrumb: "",
+            energy: "steady",
+            status: "active",
+            started: false,
+            timerEndAt: null,
+            timerDurationMin: null,
+            order: getNextOrder()
+          });
+          touchAndSave();
+          dismissBridgeMessage(msg.id);
+          renderNowTab();
+        });
+        actions.appendChild(addBtn);
+      }
+
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "btn btn-quiet btn-compact";
+      dismissBtn.textContent = "Dismiss";
+      dismissBtn.addEventListener("click", () => {
+        dismissBridgeMessage(msg.id);
+      });
+      actions.appendChild(dismissBtn);
+
+      card.appendChild(label);
+      card.appendChild(text);
+      card.appendChild(actions);
+      elGuardianMessagesBanner.appendChild(card);
+    });
+  }
+
+  function applyModeVisibility() {
+    const guardian = isGuardianMode();
+    elOwnerHeader.hidden = guardian;
+    elOwnerMain.hidden = guardian;
+    elOwnerTabBar.hidden = guardian;
+    elGuardianView.hidden = !guardian;
+    if (guardian) {
+      clearAutoSyncTimer();
+      hideUndoToast();
+    } else {
+      stopGuardianPolling();
+    }
+  }
+
+  function renderGuardianView() {
+    elGuardianUpdatedRel.textContent = formatRelativeTime(
+      monitorLastFetchedAt || (monitorState && monitorState.updatedAt)
+    );
+
+    // Highlighted help alerts from Owner
+    const helpAlerts = bridgeMessages.filter((m) => m.kind === "help");
+    elGuardianHelpAlerts.textContent = "";
+    if (helpAlerts.length === 0) {
+      elGuardianHelpAlerts.hidden = true;
+    } else {
+      elGuardianHelpAlerts.hidden = false;
+      helpAlerts.forEach((msg) => {
+        const card = document.createElement("div");
+        card.className = "guardian-msg-card is-help";
+
+        const label = document.createElement("span");
+        label.className = "guardian-msg-label";
+        label.textContent = "Help requested";
+
+        const text = document.createElement("p");
+        text.className = "guardian-msg-text";
+        text.textContent = msg.text;
+
+        const actions = document.createElement("div");
+        actions.className = "guardian-msg-actions";
+        const ackBtn = document.createElement("button");
+        ackBtn.type = "button";
+        ackBtn.className = "btn btn-quiet btn-compact";
+        ackBtn.textContent = "Acknowledge";
+        ackBtn.addEventListener("click", () => dismissBridgeMessage(msg.id));
+        actions.appendChild(ackBtn);
+
+        card.appendChild(label);
+        card.appendChild(text);
+        card.appendChild(actions);
+        elGuardianHelpAlerts.appendChild(card);
+      });
+    }
+
+    const viewState = monitorState || createEmptyState();
+    const activeTasks = viewState.tasks
+      .filter((t) => t.status === "active")
+      .sort((a, b) => a.order - b.order);
+    const activeTask = activeTasks[0] || null;
+    const pausedWithCrumb = !activeTask
+      ? viewState.tasks.find((t) => t.breadcrumb) || null
+      : null;
+
+    if (!activeTask) {
+      elGNowEyebrow.textContent = "ACTIVE TASK";
+      elGNowEnergy.hidden = true;
+      elGNowTitle.textContent = "No active task right now.";
+      elGNowStepWrap.hidden = true;
+      if (pausedWithCrumb && pausedWithCrumb.breadcrumb) {
+        elGNowBreadcrumbWrap.hidden = false;
+        elGNowBreadcrumb.textContent = pausedWithCrumb.breadcrumb;
+      } else {
+        elGNowBreadcrumbWrap.hidden = true;
+      }
+    } else {
+      elGNowEyebrow.textContent = activeTask.started ? "ACTIVE · IN PROGRESS" : "ACTIVE · WAITING";
+      elGNowEnergy.hidden = false;
+      elGNowEnergy.textContent = ENERGY_LABELS[activeTask.energy] || "Steady";
+      elGNowEnergy.className = getEnergyBadgeClass(activeTask.energy);
+      elGNowTitle.textContent = activeTask.title;
+
+      if (activeTask.firstStep) {
+        elGNowStepWrap.hidden = false;
+        elGNowStep.textContent = activeTask.firstStep;
+      } else {
+        elGNowStepWrap.hidden = true;
+      }
+
+      if (activeTask.breadcrumb) {
+        elGNowBreadcrumbWrap.hidden = false;
+        elGNowBreadcrumb.textContent = activeTask.breadcrumb;
+      } else {
+        elGNowBreadcrumbWrap.hidden = true;
+      }
+    }
+
+    // Queue & Done count
+    const doneVal =
+      typeof monitorDoneCount === "number" && Number.isFinite(monitorDoneCount)
+        ? monitorDoneCount
+        : viewState.tasks.filter((t) => t.status === "done").length;
+    elGQueueCounts.textContent = `${activeTasks.length} active · ${doneVal} done`;
+
+    elGQueueList.textContent = "";
+    if (activeTasks.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty-line";
+      empty.textContent = "Queue is clear.";
+      elGQueueList.appendChild(empty);
+    } else {
+      activeTasks.slice(0, 6).forEach((t, idx) => {
+        const row = document.createElement("div");
+        row.className = "g-queue-row";
+
+        const title = document.createElement("span");
+        title.className = "later-item-title";
+        title.textContent = idx === 0 ? `NOW: ${t.title}` : t.title;
+
+        const badge = document.createElement("span");
+        badge.className = "tag tag-muted";
+        badge.textContent = ENERGY_LABELS[t.energy] || "Steady";
+
+        row.appendChild(title);
+        row.appendChild(badge);
+        elGQueueList.appendChild(row);
+      });
+    }
+
+    // Schedule Blocks
+    const blocks = [...viewState.blocks].sort(
+      (a, b) => parseStartMinutes(a.start) - parseStartMinutes(b.start)
+    );
+    elGBlocksList.textContent = "";
+    if (blocks.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty-line";
+      empty.textContent = "No schedule blocks today.";
+      elGBlocksList.appendChild(empty);
+    } else {
+      blocks.forEach((block) => {
+        const row = document.createElement("div");
+        row.className = block.done ? "g-block-row is-done" : "g-block-row";
+
+        const main = document.createElement("div");
+        main.className = "block-main";
+        const title = document.createElement("span");
+        title.className = "block-title";
+        title.textContent = block.title;
+        const endMin = Math.min(23 * 60 + 59, parseStartMinutes(block.start) + block.durationMin);
+        const time = document.createElement("span");
+        time.className = "block-time";
+        time.textContent = `${block.start}–${minutesToHHMM(endMin)}`;
+        main.appendChild(title);
+        main.appendChild(time);
+
+        const tag = document.createElement("span");
+        tag.className = block.kind === "fixed" ? "tag tag-slate" : "tag tag-sage";
+        tag.textContent = block.done ? "Done" : block.kind === "fixed" ? "Fixed" : "Flexible";
+
+        row.appendChild(main);
+        row.appendChild(tag);
+        elGBlocksList.appendChild(row);
+      });
+    }
+
+    // Body (water, meals, meds)
+    const waterMl = viewState.body.waterMl;
+    const goalMl = viewState.body.waterGoalMl || DEFAULT_WATER_GOAL_ML;
+    elGWaterReadout.textContent = `${waterMl} / ${goalMl} mL`;
+    elGWaterBar.style.width = `${Math.min(100, Math.round((waterMl / goalMl) * 100))}%`;
+
+    const mealLabels = {
+      breakfast: "Breakfast",
+      lunch: "Lunch",
+      dinner: "Dinner",
+      snack: "Snack"
+    };
+    elGMealsRow.textContent = "";
+    MEAL_KEYS.forEach((key) => {
+      const done = Boolean(viewState.body.meals[key]);
+      const pill = document.createElement("div");
+      pill.className = done ? "g-meal-pill is-done" : "g-meal-pill";
+      const label = document.createElement("span");
+      label.textContent = mealLabels[key];
+      const mark = document.createElement("span");
+      mark.textContent = done ? "Done" : "—";
+      pill.appendChild(label);
+      pill.appendChild(mark);
+      elGMealsRow.appendChild(pill);
+    });
+
+    const nowMs = Date.now();
+    elGMedsList.textContent = "";
+    if (viewState.body.meds.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty-line";
+      empty.textContent = "No meds listed.";
+      elGMedsList.appendChild(empty);
+    } else {
+      viewState.body.meds.forEach((med) => {
+        const takenMs = med.takenAt ? Date.parse(med.takenAt) : NaN;
+        const locked = Number.isFinite(takenMs) && takenMs + med.cooldownMin * 60000 > nowMs;
+        const row = document.createElement("div");
+        row.className = locked ? "med-row is-locked" : "med-row";
+
+        const name = document.createElement("span");
+        name.className = "med-name";
+        name.textContent = med.name;
+
+        const meta = document.createElement("span");
+        meta.className = "med-meta";
+        if (locked) {
+          meta.textContent = `Taken at ${formatTimeHHMM(med.takenAt)} - cooldown active`;
+        } else if (med.takenAt) {
+          meta.textContent = `Taken at ${formatTimeHHMM(med.takenAt)}`;
+        } else {
+          meta.textContent = "Not logged yet today.";
+        }
+
+        row.appendChild(name);
+        row.appendChild(meta);
+        elGMedsList.appendChild(row);
+      });
+    }
+
+    // Support toggle pills
+    supportKindButtons.forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.supportKind === monitorSupportKind));
+    });
+    elGSupportLabel.textContent = monitorSupportKind === "suggest_task" ? "Suggested task" : "Message";
+    elGSupportInput.placeholder =
+      monitorSupportKind === "suggest_task"
+        ? "One gentle task idea"
+        : "Gentle check-in or encouragement";
+  }
+
   function renderAll() {
+    applyModeVisibility();
     elHeaderDate.textContent = formatHeaderDate();
+    if (isGuardianMode()) {
+      renderGuardianView();
+      return;
+    }
+    renderOwnerMessagesBanner();
     renderNowTab();
     renderBodyTab();
     renderSettingsTab();
@@ -959,7 +1361,93 @@
   function persistSyncInputs() {
     syncConfig.url = elSyncUrl.value.trim();
     syncConfig.secret = elSyncSecret.value.trim();
+    if (elSyncGuardianSecret) {
+      syncConfig.guardianSecret = elSyncGuardianSecret.value.trim();
+    }
     saveSyncConfig();
+  }
+
+  function clearAutoSyncTimer() {
+    if (autoSyncTimerId) {
+      clearTimeout(autoSyncTimerId);
+      autoSyncTimerId = null;
+    }
+  }
+
+  function scheduleAutoSync() {
+    if (isGuardianMode()) return;
+    if (!syncConfig.url.trim() || !syncConfig.secret.trim()) return;
+    clearAutoSyncTimer();
+    autoSyncTimerId = setTimeout(() => {
+      autoSyncTimerId = null;
+      handleSyncNow({ silent: true });
+    }, AUTO_SYNC_DEBOUNCE_MS);
+  }
+
+  function startGuardianPolling() {
+    stopGuardianPolling();
+    if (!isGuardianMode() || document.visibilityState !== "visible") return;
+    guardianPollTimerId = setInterval(() => {
+      if (document.visibilityState === "visible" && isGuardianMode()) {
+        fetchMonitorSnapshot({ silent: true });
+      }
+    }, GUARDIAN_POLL_INTERVAL_MS);
+  }
+
+  function stopGuardianPolling() {
+    if (guardianPollTimerId) {
+      clearInterval(guardianPollTimerId);
+      guardianPollTimerId = null;
+    }
+  }
+
+  function applyStartupHash() {
+    const hash = location.hash || "";
+    if (!hash.startsWith("#watch?")) return;
+    const params = new URLSearchParams(hash.slice("#watch?".length));
+    const u = (params.get("u") || "").trim();
+    const k = (params.get("k") || "").trim();
+    if (!u || !k) return;
+    const check = validateSyncUrl(u);
+    if (!check.ok) return;
+
+    syncConfig.url = check.url;
+    syncConfig.secret = k;
+    syncConfig.role = "guardian";
+    syncConfig.lastStatus = "Connecting to bridge…";
+    saveSyncConfig();
+
+    try {
+      history.replaceState(null, "", location.pathname + location.search);
+    } catch {
+      // Ignore history restriction edge cases.
+    }
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback.
+      }
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    return ok;
   }
 
   async function fetchWithSafariRetry(url, options) {
@@ -1010,7 +1498,7 @@
     return data && typeof data === "object" ? data : { ok: true };
   }
 
-  async function fetchRemoteState(url, secret) {
+  async function fetchRemotePayload(url, secret) {
     const sep = url.includes("?") ? "&" : "?";
     const pullUrl = secret ? `${url}${sep}secret=${encodeURIComponent(secret)}` : url;
 
@@ -1027,7 +1515,9 @@
     }
 
     const rawText = await getRes.text();
-    if (!rawText.trim()) return null;
+    if (!rawText.trim()) {
+      return { role: null, state: null, messages: [], doneCount: null };
+    }
 
     let remoteJson;
     try {
@@ -1035,7 +1525,144 @@
     } catch {
       throw new Error("Remote response wasn't valid JSON.");
     }
-    return extractRemoteState(remoteJson);
+
+    const role =
+      remoteJson && typeof remoteJson === "object" && remoteJson.role === "guardian"
+        ? "guardian"
+        : remoteJson && typeof remoteJson === "object" && remoteJson.role === "owner"
+        ? "owner"
+        : null;
+
+    const messages =
+      remoteJson && typeof remoteJson === "object" && Array.isArray(remoteJson.messages)
+        ? normalizeMessages(remoteJson.messages)
+        : [];
+
+    const doneCount =
+      remoteJson && typeof remoteJson === "object" && typeof remoteJson.doneCount === "number"
+        ? remoteJson.doneCount
+        : remoteJson &&
+          remoteJson.state &&
+          remoteJson.state.body &&
+          typeof remoteJson.state.body.doneCount === "number"
+        ? remoteJson.state.body.doneCount
+        : null;
+
+    return {
+      role,
+      state: extractRemoteState(remoteJson),
+      messages,
+      doneCount
+    };
+  }
+
+  async function fetchRemoteState(url, secret) {
+    const payload = await fetchRemotePayload(url, secret);
+    return payload.state;
+  }
+
+  async function sendBridgeAction(url, secret, actionPayload) {
+    const bodyObj = { secret, ...actionPayload };
+    const bodyStr = JSON.stringify(bodyObj);
+
+    try {
+      const response = await fetchWithSafariRetry(url, {
+        method: "POST",
+        mode: "cors",
+        cache: "no-store",
+        redirect: "follow",
+        credentials: "omit",
+        body: bodyStr
+      });
+      return await parseSaveResponse(response, actionPayload.action || "Action");
+    } catch (postErr) {
+      if (!isNetworkError(postErr)) {
+        throw postErr;
+      }
+
+      const sep = url.includes("?") ? "&" : "?";
+      const params = new URLSearchParams();
+      params.set("action", String(actionPayload.action || ""));
+      params.set("secret", secret);
+      Object.entries(actionPayload).forEach(([k, v]) => {
+        if (k === "action" || v === undefined || v === null) return;
+        params.set(k, typeof v === "string" ? v : JSON.stringify(v));
+      });
+      const getActionUrl = `${url}${sep}${params.toString()}`;
+
+      if (getActionUrl.length < 6000) {
+        const res = await fetchWithSafariRetry(getActionUrl, {
+          method: "GET",
+          mode: "cors",
+          cache: "no-store",
+          redirect: "follow",
+          credentials: "omit"
+        });
+        return await parseSaveResponse(res, `GET ${actionPayload.action || "action"}`);
+      }
+
+      await fetch(url, {
+        method: "POST",
+        mode: "no-cors",
+        credentials: "omit",
+        body: bodyStr
+      });
+      return { ok: true, opaque: true };
+    }
+  }
+
+  async function dismissBridgeMessage(msgId) {
+    if (!msgId) return;
+    const prev = bridgeMessages;
+    bridgeMessages = bridgeMessages.filter((m) => m.id !== msgId);
+    if (isGuardianMode()) renderGuardianView();
+    else renderOwnerMessagesBanner();
+
+    const check = validateSyncUrl(syncConfig.url.trim());
+    if (!check.ok || !syncConfig.secret.trim()) return;
+
+    try {
+      await sendBridgeAction(check.url, syncConfig.secret.trim(), {
+        action: "closeMsg",
+        id: msgId
+      });
+    } catch {
+      bridgeMessages = prev;
+      if (isGuardianMode()) renderGuardianView();
+      else renderOwnerMessagesBanner();
+    }
+  }
+
+  async function fetchMonitorSnapshot(options = {}) {
+    const { silent = false } = options;
+    const check = validateSyncUrl(syncConfig.url.trim());
+    const cleanSecret = syncConfig.secret.trim();
+    if (!check.ok || !cleanSecret) {
+      elGuardianStatus.textContent = "Monitor link is missing URL or key.";
+      return;
+    }
+
+    if (!silent) {
+      elBtnGuardianRefresh.disabled = true;
+      elGuardianStatus.textContent = "Refreshing…";
+    }
+
+    try {
+      const payload = await fetchRemotePayload(check.url, cleanSecret);
+      monitorState = payload.state ? normalizeState(payload.state) : createEmptyState();
+      bridgeMessages = payload.messages;
+      monitorDoneCount = payload.doneCount;
+      monitorLastFetchedAt = Date.now();
+      elGuardianStatus.textContent = "";
+      renderGuardianView();
+    } catch (err) {
+      const detail = err && err.message ? String(err.message).trim().slice(0, 120) : "Unknown error";
+      elGuardianStatus.textContent = `Couldn't refresh snapshot. (${detail})`;
+    } finally {
+      if (!silent) {
+        elBtnGuardianRefresh.disabled = false;
+      }
+    }
   }
 
   async function pushStateToRemote(url, secret, payloadState) {
@@ -1109,24 +1736,58 @@
     syncConfig.lastStatus = defaultStatus;
   }
 
-  async function handleSyncNow() {
-    persistSyncInputs();
+  async function handleSyncNow(options = {}) {
+    const { silent = false } = options;
+    if (isGuardianMode()) {
+      await fetchMonitorSnapshot({ silent });
+      return;
+    }
+
+    if (!silent) {
+      persistSyncInputs();
+    }
     const cleanUrl = syncConfig.url.trim();
     const cleanSecret = syncConfig.secret.trim();
     const check = validateSyncUrl(cleanUrl);
     if (!check.ok) {
-      syncConfig.lastStatus = check.message;
-      saveSyncConfig();
-      elSyncStatus.textContent = check.message;
+      if (!silent) {
+        syncConfig.lastStatus = check.message;
+        saveSyncConfig();
+        elSyncStatus.textContent = check.message;
+      }
       return;
     }
 
-    elBtnSyncNow.disabled = true;
-    elSyncStatus.textContent = "Syncing calmly…";
+    if (isSyncing) {
+      pendingAutoSync = true;
+      return;
+    }
+
+    isSyncing = true;
+    clearAutoSyncTimer();
+    if (!silent) {
+      elBtnSyncNow.disabled = true;
+      elSyncStatus.textContent = "Syncing calmly…";
+    }
     let phase = "GET";
 
     try {
-      const candidate = await fetchRemoteState(check.url, cleanSecret);
+      const payload = await fetchRemotePayload(check.url, cleanSecret);
+      bridgeMessages = payload.messages;
+
+      // Switch seamlessly into Guardian Monitor Mode if the bridge reports role === "guardian".
+      if (payload.role === "guardian") {
+        syncConfig.role = "guardian";
+        monitorState = payload.state ? normalizeState(payload.state) : createEmptyState();
+        monitorDoneCount = payload.doneCount;
+        monitorLastFetchedAt = Date.now();
+        saveSyncConfig();
+        renderAll();
+        startGuardianPolling();
+        return;
+      }
+
+      const candidate = payload.state;
 
       if (candidate) {
         const remoteMs = Date.parse(candidate.updatedAt);
@@ -1143,22 +1804,32 @@
           phase = "POST";
           const result = await pushStateToRemote(check.url, cleanSecret, state);
           applySaveResult(result, "Pushed changes");
+          renderOwnerMessagesBanner();
         } else {
           syncConfig.lastSyncedAt = new Date().toISOString();
           syncConfig.lastStatus = "Up to date";
+          renderOwnerMessagesBanner();
         }
       } else {
         phase = "POST";
         const result = await pushStateToRemote(check.url, cleanSecret, state);
         applySaveResult(result, "Pushed initial state");
+        renderOwnerMessagesBanner();
       }
     } catch (err) {
       const detail = err && err.message ? String(err.message).trim().slice(0, 120) : "Unknown error";
       syncConfig.lastStatus = `Couldn't reach sync bridge. Local data is safe. (${phase}: ${detail})`;
     } finally {
+      isSyncing = false;
       saveSyncConfig();
       elSyncStatus.textContent = formatSyncStatus();
-      elBtnSyncNow.disabled = false;
+      if (!silent) {
+        elBtnSyncNow.disabled = false;
+      }
+      if (pendingAutoSync) {
+        pendingAutoSync = false;
+        scheduleAutoSync();
+      }
     }
   }
 
@@ -1438,11 +2109,68 @@
     });
   });
 
+  // Ask Guardian for Help (Owner NOW tab)
+  elBtnAskHelp.addEventListener("click", async () => {
+    const cleanUrl = syncConfig.url.trim();
+    const cleanSecret = syncConfig.secret.trim();
+    const check = validateSyncUrl(cleanUrl);
+    if (!check.ok || !cleanSecret) {
+      elHelpStatus.hidden = false;
+      elHelpStatus.textContent = "Connect your sync bridge in Settings first.";
+      return;
+    }
+
+    const nowTask = getActiveFilteredTasks()[0] || null;
+    const text = nowTask ? nowTask.title : "Need a quick check-in";
+    elBtnAskHelp.disabled = true;
+    elHelpStatus.hidden = false;
+    elHelpStatus.textContent = "Sending help request…";
+
+    try {
+      await sendBridgeAction(check.url, cleanSecret, {
+        action: "msg",
+        kind: "help",
+        text
+      });
+      elHelpStatus.textContent = "Asked Guardian for help.";
+    } catch (err) {
+      const detail = err && err.message ? String(err.message).trim().slice(0, 120) : "Unknown error";
+      elHelpStatus.textContent = `Couldn't send help request. (${detail})`;
+    } finally {
+      elBtnAskHelp.disabled = false;
+    }
+  });
+
   // SETTINGS events
   elBtnToggleSecret.addEventListener("click", () => {
     const isPassword = elSyncSecret.type === "password";
     elSyncSecret.type = isPassword ? "text" : "password";
     elBtnToggleSecret.textContent = isPassword ? "Hide" : "Show";
+  });
+
+  elBtnToggleGuardianSecret.addEventListener("click", () => {
+    const isPassword = elSyncGuardianSecret.type === "password";
+    elSyncGuardianSecret.type = isPassword ? "text" : "password";
+    elBtnToggleGuardianSecret.textContent = isPassword ? "Hide" : "Show";
+  });
+
+  elBtnCopyGuardianLink.addEventListener("click", async () => {
+    persistSyncInputs();
+    const check = validateSyncUrl(syncConfig.url.trim());
+    const gk = syncConfig.guardianSecret.trim();
+    if (!check.ok) {
+      elGuardianLinkStatus.textContent = "Enter your Web App URL above first.";
+      return;
+    }
+    if (!gk) {
+      elGuardianLinkStatus.textContent = "Enter a Guardian Secret first.";
+      return;
+    }
+    const inviteUrl = `${location.origin}${location.pathname}#watch?u=${encodeURIComponent(check.url)}&k=${encodeURIComponent(gk)}`;
+    const copied = await copyTextToClipboard(inviteUrl);
+    elGuardianLinkStatus.textContent = copied
+      ? "Guardian Monitor link copied."
+      : "Couldn't copy automatically. Check clipboard permissions.";
   });
 
   elBtnSyncSave.addEventListener("click", () => {
@@ -1451,7 +2179,62 @@
   });
 
   elBtnSyncNow.addEventListener("click", () => {
-    handleSyncNow();
+    handleSyncNow({ silent: false });
+  });
+
+  // Guardian Monitor events
+  elBtnGuardianRefresh.addEventListener("click", () => {
+    fetchMonitorSnapshot({ silent: false });
+  });
+
+  elBtnGuardianLeave.addEventListener("click", () => {
+    stopGuardianPolling();
+    syncConfig.role = "owner";
+    syncConfig.lastStatus = "Left Monitor Mode.";
+    monitorState = null;
+    monitorDoneCount = null;
+    monitorLastFetchedAt = null;
+    bridgeMessages = [];
+    saveSyncConfig();
+    renderAll();
+  });
+
+  supportKindButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      monitorSupportKind = btn.dataset.supportKind === "suggest_task" ? "suggest_task" : "nudge";
+      renderGuardianView();
+    });
+  });
+
+  elGuardianSupportForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = elGSupportInput.value.trim();
+    if (!text) return;
+    const check = validateSyncUrl(syncConfig.url.trim());
+    const cleanSecret = syncConfig.secret.trim();
+    if (!check.ok || !cleanSecret) {
+      elGSupportStatus.textContent = "Missing monitor URL or key.";
+      return;
+    }
+
+    elBtnGuardianSend.disabled = true;
+    elGSupportStatus.textContent = "Sending…";
+    try {
+      await sendBridgeAction(check.url, cleanSecret, {
+        action: "msg",
+        kind: monitorSupportKind,
+        text
+      });
+      elGSupportInput.value = "";
+      elGSupportStatus.textContent =
+        monitorSupportKind === "suggest_task" ? "Task suggestion sent." : "Nudge sent.";
+      await fetchMonitorSnapshot({ silent: true });
+    } catch (err) {
+      const detail = err && err.message ? String(err.message).trim().slice(0, 120) : "Unknown error";
+      elGSupportStatus.textContent = `Couldn't send message. (${detail})`;
+    } finally {
+      elBtnGuardianSend.disabled = false;
+    }
   });
 
   elBtnExportJson.addEventListener("click", exportBackup);
@@ -1475,17 +2258,27 @@
     }
   });
 
-  // Check local midnight rollover when tab returns to foreground
+  // Check local midnight rollover & sync/poll when tab visibility changes
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
+      if (isGuardianMode()) {
+        fetchMonitorSnapshot({ silent: true });
+        startGuardianPolling();
+        return;
+      }
       if (applyDailyRollover(state)) {
         saveStateRaw(state);
       }
       renderAll();
+      if (syncConfig.url.trim() && syncConfig.secret.trim()) {
+        handleSyncNow({ silent: true });
+      }
+    } else {
+      stopGuardianPolling();
     }
   });
 
-  // Periodic UI tick (timers + midnight check + med cooldown unlock check)
+  // Periodic UI tick (timers + midnight check + med cooldown unlock check + relative time)
   let lastMedLockSig = "";
   function getMedLockSignature() {
     const nowMs = Date.now();
@@ -1499,9 +2292,16 @@
   lastMedLockSig = getMedLockSignature();
 
   setInterval(() => {
+    if (isGuardianMode()) {
+      elGuardianUpdatedRel.textContent = formatRelativeTime(
+        monitorLastFetchedAt || (monitorState && monitorState.updatedAt)
+      );
+      return;
+    }
     updateTimers();
     if (applyDailyRollover(state)) {
       saveStateRaw(state);
+      scheduleAutoSync();
       lastMedLockSig = getMedLockSignature();
       renderAll();
       return;
@@ -1530,6 +2330,17 @@
     }
   }
 
+  // Check #watch? invite hash before initial render
+  applyStartupHash();
+
   // Initial render
   renderAll();
+
+  // Initial background sync (Owner) or immediate fetch + 20s poll (Guardian)
+  if (isGuardianMode()) {
+    fetchMonitorSnapshot({ silent: false });
+    startGuardianPolling();
+  } else if (syncConfig.url.trim() && syncConfig.secret.trim()) {
+    handleSyncNow({ silent: true });
+  }
 })();

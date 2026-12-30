@@ -883,6 +883,142 @@ dialog.sheet::backdrop {
   margin-top: 8px;
 }
 
+/* Two-way Help & Guardian Monitor Mode */
+.btn-help {
+  background: var(--amber-soft);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.btn-help:active:not(:disabled) {
+  opacity: 0.88;
+}
+
+.guardian-messages-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guardian-msg-card {
+  background: var(--slate-soft);
+  border: 1px solid var(--slate);
+  border-radius: var(--radius-card);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.guardian-msg-card.is-help {
+  background: var(--amber-soft);
+  border-color: var(--amber);
+}
+
+.guardian-msg-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--slate);
+}
+
+.guardian-msg-card.is-help .guardian-msg-label {
+  color: var(--amber);
+}
+
+.guardian-msg-text {
+  margin: 0;
+  font-size: 0.96rem;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.guardian-msg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.guardian-view {
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 16px calc(32px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.guardian-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guardian-title-wrap {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.guardian-header-actions {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px;
+}
+
+.guardian-help-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.g-queue-row,
+.g-block-row {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.g-block-row.is-done {
+  opacity: 0.6;
+}
+
+.g-block-row.is-done .block-title {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.g-meals-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.g-meal-pill {
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--text-dim);
+  font-size: 0.86rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.g-meal-pill.is-done {
+  border-color: var(--sage);
+  background: var(--sage-soft);
+  color: var(--text);
+}
+
 /* Focus outlines (calm slate/sage, never red) */
 :focus-visible {
   outline: 2px solid var(--slate);

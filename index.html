@@ -17,14 +17,16 @@
   </head>
   <body>
     <div class="app-shell">
-      <header class="app-header">
+      <header id="owner-header" class="app-header">
         <span class="app-brand">Thin Windows</span>
         <span id="header-date" class="header-date"></span>
       </header>
 
-      <main class="app-main">
+      <main id="owner-main" class="app-main">
         <!-- TAB 1: NOW -->
         <section id="tab-now" class="tab-panel" role="tabpanel" aria-labelledby="nav-now">
+          <div id="guardian-messages-banner" class="guardian-messages-banner" hidden aria-live="polite"></div>
+
           <div class="energy-pills" role="group" aria-label="Energy filter">
             <button type="button" class="pill-btn" data-energy="all" aria-pressed="true">All</button>
             <button type="button" class="pill-btn" data-energy="low" aria-pressed="false">Low Battery</button>
@@ -93,6 +95,9 @@
               <button type="button" id="btn-add" class="btn btn-secondary">Add</button>
               <button type="button" id="btn-fresh" class="btn btn-secondary">Fresh Start</button>
             </div>
+
+            <button type="button" id="btn-ask-help" class="btn btn-help btn-full">Ask Guardian for Help</button>
+            <p id="help-status" class="status-line" hidden aria-live="polite"></p>
           </div>
 
           <!-- NEXT Card -->
@@ -205,6 +210,31 @@
           </div>
 
           <div class="card">
+            <h2 class="section-title">Guardian Monitor</h2>
+            <p class="muted-copy">Share a read-only check-in link with a separate Guardian Secret.</p>
+            <div class="form-stack">
+              <label class="field">
+                <span class="field-label">Guardian Secret</span>
+                <div class="secret-row">
+                  <input
+                    id="sync-guardian-secret"
+                    class="input"
+                    type="password"
+                    placeholder="Guardian secret"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    autocorrect="off"
+                    spellcheck="false"
+                  />
+                  <button type="button" id="btn-toggle-guardian-secret" class="btn btn-quiet btn-compact">Show</button>
+                </div>
+              </label>
+              <button type="button" id="btn-copy-guardian-link" class="btn btn-secondary btn-full">Copy Guardian Monitor Link</button>
+            </div>
+            <p id="guardian-link-status" class="status-line" aria-live="polite"></p>
+          </div>
+
+          <div class="card">
             <h2 class="section-title">Backup</h2>
             <p class="muted-copy">Plain JSON with tasks, blocks, and daily basics only.</p>
             <div class="sync-actions">
@@ -223,8 +253,99 @@
         </section>
       </main>
 
+      <!-- Guardian Monitor Mode (Zero-Config Read/Support View) -->
+      <section id="guardian-view" class="guardian-view" hidden aria-label="Guardian Monitor">
+        <header class="guardian-header">
+          <div class="guardian-title-wrap">
+            <span class="eyebrow">GUARDIAN MONITOR</span>
+            <span id="guardian-updated-rel" class="header-date">Waiting for snapshot…</span>
+          </div>
+          <div class="guardian-header-actions">
+            <button type="button" id="btn-guardian-refresh" class="btn btn-secondary btn-compact">Refresh</button>
+            <button type="button" id="btn-guardian-leave" class="btn btn-quiet btn-compact">Leave Monitor Mode</button>
+          </div>
+        </header>
+
+        <p id="guardian-status" class="status-line" aria-live="polite"></p>
+
+        <div id="guardian-help-alerts" class="guardian-help-alerts" hidden aria-live="polite"></div>
+
+        <!-- Active Task & Pause Breadcrumb -->
+        <article class="card card-now">
+          <div class="card-top">
+            <span id="g-now-eyebrow" class="eyebrow">ACTIVE TASK</span>
+            <span id="g-now-energy" class="tag" hidden></span>
+          </div>
+          <p id="g-now-title" class="task-title">No active task right now.</p>
+          <div id="g-now-step-wrap" class="meta-block" hidden>
+            <span class="meta-label">2-minute first step</span>
+            <p id="g-now-step" class="meta-text"></p>
+          </div>
+          <div id="g-now-breadcrumb-wrap" class="meta-block meta-block-breadcrumb" hidden>
+            <span class="meta-label">Pause breadcrumb</span>
+            <p id="g-now-breadcrumb" class="meta-text"></p>
+          </div>
+        </article>
+
+        <!-- Task Queue & Done Count -->
+        <article class="card">
+          <div class="section-head">
+            <h2 class="section-title">Task Queue</h2>
+            <span id="g-queue-counts" class="muted-value">0 active · 0 done</span>
+          </div>
+          <div id="g-queue-list" class="stack-list"></div>
+        </article>
+
+        <!-- Today's Schedule Blocks -->
+        <article class="card">
+          <div class="section-head">
+            <h2 class="section-title">Today's Schedule</h2>
+          </div>
+          <div id="g-blocks-list" class="stack-list"></div>
+        </article>
+
+        <!-- Body -->
+        <article class="card">
+          <div class="section-head">
+            <h2 class="section-title">Body</h2>
+            <span id="g-water-readout" class="muted-value">0 / 2000 mL</span>
+          </div>
+          <div class="progress-track progress-track-lg" aria-hidden="true">
+            <div id="g-water-bar" class="progress-fill progress-fill-sage"></div>
+          </div>
+          <div id="g-meals-row" class="g-meals-row"></div>
+          <div id="g-meds-list" class="stack-list"></div>
+        </article>
+
+        <!-- Send Support -->
+        <article class="card">
+          <div class="section-head">
+            <h2 class="section-title">Send Support</h2>
+          </div>
+          <form id="guardian-support-form" class="form-stack" autocomplete="off">
+            <div class="energy-pills energy-pills-dialog" role="group" aria-label="Support message type">
+              <button type="button" class="pill-btn" data-support-kind="nudge" aria-pressed="true">Nudge</button>
+              <button type="button" class="pill-btn" data-support-kind="suggest_task" aria-pressed="false">Suggest Task</button>
+            </div>
+            <label class="field">
+              <span class="field-label" id="g-support-label">Message</span>
+              <input
+                id="g-support-input"
+                class="input"
+                type="text"
+                maxlength="200"
+                placeholder="Gentle check-in or encouragement"
+                autocomplete="off"
+              />
+            </label>
+            <button type="submit" id="btn-guardian-send" class="btn btn-primary">Send</button>
+          </form>
+          <p id="g-support-status" class="status-line" aria-live="polite"></p>
+        </article>
+      </section>
+
       <!-- Bottom Tab Bar -->
-      <nav class="tab-bar" role="tablist" aria-label="Primary navigation">
+      <nav id="owner-tab-bar" class="tab-bar" role="tablist" aria-label="Primary navigation">
         <button id="nav-now" type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="tab-now" data-tab="now">
           <span class="tab-label">NOW</span>
         </button>
